@@ -96,6 +96,17 @@ const sounds = {
       0.65,
       0.6,
     ),
+
+  // E. 完成音：下行「叮—咚」（纯四度下行，柔和收尾，与审批的上行三连明显区分）
+  'done': () =>
+    wav(
+      [
+        { at: 0, duration: 0.5, env: (t) => soft(t, 0.22), partials: [[783.99, 1], [1567.98, 0.08]] },
+        { at: 0.18, duration: 0.72, env: (t) => soft(t, 0.3), partials: [[587.33, 1], [1174.66, 0.08]] },
+      ],
+      1.0,
+      0.6,
+    ),
 }
 
 mkdirSync(join(OUT, 'candidates'), { recursive: true })
@@ -104,3 +115,11 @@ for (const [name, build] of Object.entries(sounds)) {
   writeFileSync(file, build())
   console.log(file)
 }
+
+// 出厂音效直接写进 sounds/（alert = 三连上行 D，done = 下行「叮—咚」E）
+const SOUNDS = join(OUT, '..', 'sounds')
+mkdirSync(SOUNDS, { recursive: true })
+writeFileSync(join(SOUNDS, 'alert.wav'), sounds['candidate-4-triple']())
+writeFileSync(join(SOUNDS, 'done.wav'), sounds['done']())
+console.log(join(SOUNDS, 'alert.wav'))
+console.log(join(SOUNDS, 'done.wav'))
