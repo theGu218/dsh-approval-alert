@@ -1,12 +1,14 @@
 param(
-  [ValidateSet('alert', 'stop')]
+  [ValidateSet('alert', 'stop', 'done')]
   [string]$Mode = 'alert',
   [string]$ProcessName = 'DeepSeek Harness',
   [string]$ProcessPath = '',
   [string]$SoundFile = '',
   [int]$SoundCount = 1,
   [switch]$NoSound,
-  [switch]$NoFlash
+  [switch]$NoFlash,
+  [switch]$OnlyWhenAway,
+  [int]$FlashCount = 0
 )
 
 # DSH approval alert - native Windows attention helper.
@@ -19,9 +21,11 @@ param(
 #     (matched by executable path first, then by process name)
 #   * flashes their taskbar buttons until activated (FLASHW_ALL | FLASHW_TIMERNOFG)
 #   * plays the notification sound
-#   * ALWAYS reminds: no foreground/minimized check, no exceptions. A DSH window
-#     can show several conversations, so "focused" never means "the user sees this
-#     specific approval".
+#   * default: ALWAYS remind (no foreground check). With -OnlyWhenAway it skips
+#     (skipped-focused) while a DSH window is foreground and not minimized.
+#     A DSH window can show several conversations, so "focused" never means
+#     "the user sees this specific approval" - the known blind spot of -OnlyWhenAway.
+#   * -Mode done: short flash (-FlashCount, default 3) + sound, for task completion.
 #   * when no target window can be found it still plays the sound, so a request is
 #     never silently missed.
 # Stop mode:
@@ -51,6 +55,9 @@ public sealed class DshApprovalAlertWin32
     [DllImport("user32.dll")]
     public static extern bool IsIconic(IntPtr hwnd);
 
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int maxCount);
 
@@ -59,6 +66,17 @@ public sealed class DshApprovalAlertWin32
 
     [DllImport("user32.dll")]
     public static extern int GetWindowLongW(IntPtr hwnd, int index);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindowLongPtrW(IntPtr hwnd, int index);
+
+    // GWL_HWNDPARENT is pointer-wide: use GetWindowLongPtrW on 64-bit,
+    // fall back to GetWindowLongW where the Ptr export does not exist (32-bit).
+    public static IntPtr GetOwner(IntPtr hwnd)
+    {
+        try { return GetWindowLongPtrW(hwnd, -8); }
+        catch (EntryPointNotFoundException) { return (IntPtr)GetWindowLongW(hwnd, -8); }
+    }
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool FlashWindowEx(ref FLASHWINFO info);
@@ -75,11 +93,16 @@ public sealed class DshApprovalAlertWin32
 
     public static bool Flash(IntPtr hwnd, uint flags)
     {
+        return Flash(hwnd, flags, 0);
+    }
+
+    public static bool Flash(IntPtr hwnd, uint flags, uint count)
+    {
         FLASHWINFO info = new FLASHWINFO();
         info.cbSize = (uint)Marshal.SizeOf(info);
         info.hwnd = hwnd;
         info.dwFlags = flags;
-        info.uCount = 0;
+        info.uCount = count;
         info.dwTimeout = 0;
         return FlashWindowEx(ref info);
     }
@@ -98,7 +121,7 @@ public sealed class DshApprovalAlertWin32
 
             int exStyle = GetWindowLongW(hwnd, -20); // GWL_EXSTYLE
             if ((exStyle & 0x80) != 0) return true;   // WS_EX_TOOLWINDOW
-            if (GetWindowLongW(hwnd, -8) != 0) return true; // GWL_HWNDPARENT (owned popup)
+            if (GetOwner(hwnd) != IntPtr.Zero) return true; // GWL_HWNDPARENT (owned popup)
 
             StringBuilder title = new StringBuilder(1024);
             int length = GetWindowTextW(hwnd, title, 1024);
@@ -166,6 +189,28 @@ if ($Mode -eq 'stop')
     exit 0
 }
 
+# ---------------------------------------------------------------- away check
+
+if ($OnlyWhenAway -and $processIds.Count -gt 0 -and $windows.Count -gt 0)
+{
+    $fg = [DshApprovalAlertWin32]::GetForegroundWindow()
+    $fgPid = [uint32]0
+    if ($fg -ne [IntPtr]::Zero)
+    {
+        [void][DshApprovalAlertWin32]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+    }
+    $anyVisible = $false
+    foreach ($w in $windows)
+    {
+        if (-not [DshApprovalAlertWin32]::IsIconic($w)) { $anyVisible = $true; break }
+    }
+    if (($processIds -contains $fgPid) -and $anyVisible)
+    {
+        Write-Output 'skipped-focused'
+        exit 0
+    }
+}
+
 # ---------------------------------------------------------------- alert mode
 
 if ($processIds.Count -eq 0)
@@ -188,7 +233,15 @@ else
 {
     foreach ($hwnd in $windows)
     {
-        [void][DshApprovalAlertWin32]::Flash($hwnd, ($FLASHW_ALL -bor $FLASHW_TIMERNOFG))
+        if ($Mode -eq 'done')
+        {
+            $n = if ($FlashCount -gt 0) { [uint32]$FlashCount } else { [uint32]3 }
+            [void][DshApprovalAlertWin32]::Flash($hwnd, $FLASHW_ALL, $n)
+        }
+        else
+        {
+            [void][DshApprovalAlertWin32]::Flash($hwnd, ($FLASHW_ALL -bor $FLASHW_TIMERNOFG))
+        }
     }
     Write-Output ('flashing:' + $windows.Count)
 }
