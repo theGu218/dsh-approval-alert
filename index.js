@@ -1,34 +1,45 @@
 /**
- * dsh-approval-alert — 待授权提醒。
+ * dsh-approval-alert — 待授权提醒 + 任务完成提示。
  *
  * 解决的是：DSH 在等用户批准一个工具调用（或被问一个问题）时，
- * 如果窗口被最小化/关掉/切到其他程序，用户完全收不到信号，任务就卡在那里。
+ * 如果窗口被最小化/关到托盘/切到其他程序，用户完全收不到信号，任务就卡在那里；
+ * 以及：用户切走之后任务跑完了，也没有任何信号。
  *
  * 做法：
- * - 监听 Host 的两个"等用户决策"的 waterfall 事件
+ * - 监听 Host 的两个「等用户决策」的 waterfall 事件
  *   `approval/request`（工具审批）与 `user-questions/request`（结构化提问）；
  * - 请求出现后等 graceMs，仍然没人处理就提醒：
- *   播放系统提示音 + 让所属进程的任务栏按钮闪烁（FlashWindowEx）；
- * - 用户就在 DSH 窗口前（窗口是前台）时不打扰；
- * - 所有请求都解决后撤掉闪烁。
+ *   播放提示音 + 让所属进程的任务栏按钮闪烁（FlashWindowEx）；
+ * - onlyWhenAway（默认开）：用户正看着 DSH 窗口时保持安静，
+ *   最小化/托盘/切走才提醒；每个重复提醒周期都会重新检测；
+ * - 监听 `session/event` 里的 `turn/end`：主会话任务完成时播完成音 + 短闪
+ *   （子代理会话完成不提示；同样受 onlyWhenAway 约束）；
+ * - 所有审批请求都解决后撤掉闪烁。
  *
  * 不依赖任何 `@deepseek-ai/*` 包：profile 里装的插件解析不到它们，一切走 ctx。
- * 提醒由插件自己 spawn 的 powershell.exe 完成（见 lib/win32.js）。
+ * 提醒由插件自己 spawn 的子进程完成：优先 Python（backend/alert.py），
+ * 没有 Python 时降级 PowerShell（backend/alert.ps1），见 lib/win32.js。
+ * 音效在 sounds/ 目录：换 WAV 或改 sounds/sounds.json 即可，无需动代码。
  */
 
-import { appendFileSync, mkdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { fileURLToPath } from 'node:url'
+import { dirname, fileURLToPath } from 'node:url'
 import { createScheduler } from './lib/scheduler.js'
 import { createWin32Backend } from './lib/win32.js'
+import { appendLog } from './lib/logfile.js'
 
 export const name = 'dsh-approval-alert'
 
-/** 出厂的提示音：柔和的三连上行（不是 Windows 的报错音）。 */
-const DEFAULT_SOUND = fileURLToPath(new URL('./assets/sounds/chime.wav', import.meta.url))
+const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
+const SOUNDS_DIR = join(PLUGIN_ROOT, 'sounds')
 
-/** 每次提醒的结论写在这里，方便「为什么没听到」时排查。 */
+/** 出厂提示音：审批 = 柔和三连上行；完成 = 下行「叮—咚」。都可在 sounds/ 里替换。 */
+const DEFAULT_ALERT_SOUND = join(SOUNDS_DIR, 'alert.wav')
+const DEFAULT_DONE_SOUND = join(SOUNDS_DIR, 'done.wav')
+
+/** 每次提醒的结论写在这里，方便「为什么没听到」时排查（超 1MB 自动轮转）。 */
 const LOG_FILE = join(process.env.LOCALAPPDATA ?? tmpdir(), 'dsh-approval-alert', 'alert.log')
 
 const DEFAULTS = {
@@ -36,8 +47,12 @@ const DEFAULTS = {
   repeatMs: 30000,
   sound: true,
   flash: true,
+  onlyWhenAway: true,
+  doneAlert: true,
+  doneFlash: true,
   processName: 'DeepSeek Harness',
   soundFile: '',
+  doneSoundFile: '',
 }
 
 function clampNumber(value, fallback, min, max) {
@@ -53,12 +68,32 @@ function readConfig(raw) {
     repeatMs: clampNumber(cfg.repeatMs, DEFAULTS.repeatMs, 0, 60 * 60 * 1000),
     sound: cfg.sound !== false,
     flash: cfg.flash !== false,
+    onlyWhenAway: cfg.onlyWhenAway !== false,
+    doneAlert: cfg.doneAlert !== false,
+    doneFlash: cfg.doneFlash !== false,
     processName:
       typeof cfg.processName === 'string' && cfg.processName.trim() !== ''
         ? cfg.processName.trim()
         : DEFAULTS.processName,
     soundFile: typeof cfg.soundFile === 'string' ? cfg.soundFile.trim() : DEFAULTS.soundFile,
+    doneSoundFile: typeof cfg.doneSoundFile === 'string' ? cfg.doneSoundFile.trim() : DEFAULTS.doneSoundFile,
   }
+}
+
+/** sounds/sounds.json：{ alert, done, repeat }。路径相对 sounds/ 目录，也接受绝对路径。 */
+function readSoundsFile() {
+  try {
+    const raw = JSON.parse(readFileSync(join(SOUNDS_DIR, 'sounds.json'), 'utf8'))
+    return raw !== null && typeof raw === 'object' ? raw : {}
+  } catch {
+    return {}
+  }
+}
+
+function resolveSound(value, fallback) {
+  if (typeof value !== 'string' || value.trim() === '') return fallback
+  const p = value.trim()
+  return isAbsolute(p) ? p : join(SOUNDS_DIR, p)
 }
 
 export function apply(ctx, rawConfig) {
@@ -72,6 +107,10 @@ export function apply(ctx, rawConfig) {
     } catch {
       /* 日志不能反过来打断调用方 */
     }
+  }
+
+  function logEvent(kind, text) {
+    appendLog(LOG_FILE, `${new Date().toISOString()}\t${kind}\t${text}\n`)
   }
 
   if (process.platform !== 'win32') {
@@ -88,12 +127,22 @@ export function apply(ctx, rawConfig) {
   const execPath = typeof process.execPath === 'string' ? process.execPath : ''
   const processPath = /(^|[\\/])DeepSeek Harness\.exe$/i.test(execPath) ? execPath : ''
 
+  // 音效优先级：cordis.patch.yml 的显式覆盖 > sounds/sounds.json > 随包默认 WAV。
+  const soundsCfg = readSoundsFile()
+  const soundCount = clampNumber(soundsCfg.repeat, 1, 1, 5)
+  const alertSound = config.soundFile !== '' ? config.soundFile : resolveSound(soundsCfg.alert, DEFAULT_ALERT_SOUND)
+  const doneSound = config.doneSoundFile !== '' ? config.doneSoundFile : resolveSound(soundsCfg.done, DEFAULT_DONE_SOUND)
+
   const backend = createWin32Backend({
     processName: config.processName,
     processPath,
     sound: config.sound,
     flash: config.flash,
-    soundFile: config.soundFile !== '' ? config.soundFile : DEFAULT_SOUND,
+    soundFile: alertSound,
+    doneSoundFile: doneSound,
+    soundCount,
+    onlyWhenAway: config.onlyWhenAway,
+    doneFlash: config.doneFlash,
     logFile: LOG_FILE,
   })
 
@@ -158,17 +207,65 @@ export function apply(ctx, rawConfig) {
     }
   }
 
-  function logEvent(kind, text) {
-    try {
-      mkdirSync(dirname(LOG_FILE), { recursive: true })
-      appendFileSync(LOG_FILE, `${new Date().toISOString()}\t${kind}\t${text}\n`, 'utf8')
-    } catch {
-      /* 日志失败不影响主流程 */
-    }
-  }
-
   listen('approval/request', forward('approval'))
   listen('user-questions/request', forward('question'))
+
+  // ---- 任务完成提示：session/event 里的 turn/end（主会话才算，子代理不算）----
+  if (config.doneAlert) {
+    const subagentSessions = new Set()
+    const rememberSubagent = (info) => {
+      try {
+        const id = info?.id != null ? String(info.id) : ''
+        if (id === '' || subagentSessions.has(id)) return
+        if (subagentSessions.size >= 500) {
+          const keep = [...subagentSessions].slice(-250)
+          subagentSessions.clear()
+          for (const k of keep) subagentSessions.add(k)
+        }
+        subagentSessions.add(id)
+      } catch {
+        /* 跟踪失败不影响完成提示 */
+      }
+    }
+    try {
+      ctx.on('subagent/start', rememberSubagent, { global: true })
+      ctx.on('subagent/end', rememberSubagent, { global: true })
+    } catch (error) {
+      log('warn', `[approval-alert] 子代理跟踪监听失败：${String(error)}`)
+    }
+
+    let lastDoneAt = 0
+    try {
+      // session/event 是会话追加事件的广播（whale-widget 等插件同款用法），
+      // 不是 waterfall，普通监听即可；global 绕过 scope 过滤。
+      ctx.on(
+        'session/event',
+        (session, event) => {
+          try {
+            if (event?.type !== 'turn/end') return
+            const sid = session?.id != null ? String(session.id) : ''
+            if (sid !== '' && subagentSessions.has(sid)) return
+            const now = Date.now()
+            if (now - lastDoneAt < 2000) return // 多会话同时收尾时节流，避免连环响
+            lastDoneAt = now
+            logEvent('done', `turn-end\t${sid}`)
+            void backend.done().then((result) => {
+              if (result.ok !== true) {
+                log('warn', `[approval-alert] 完成提示失败：${result.error ?? result.stderr ?? 'unknown'}`)
+              }
+            })
+          } catch {
+            /* 完成提示失败不影响会话 */
+          }
+        },
+        { global: true },
+      )
+      logEvent('listen', 'ok\tsession/event (turn/end)')
+    } catch (error) {
+      logEvent('listen', `fail\tsession/event\t${String(error)}`)
+      log('warn', `[approval-alert] 监听 session/event 失败：${String(error)}`)
+    }
+  }
 
   // 诊断：记录这两个事件是否真的被派发过，便于排查「为什么没响」。
   try {
@@ -200,11 +297,11 @@ export function apply(ctx, rawConfig) {
         tools.register({
           name: 'approval_alert_test',
           description:
-            '验证待授权提醒是否工作：mode=alert 播放提示音并闪烁 DSH 任务栏按钮，mode=stop 停止闪烁。只用于自检，不改变任何审批状态。',
+            '验证待授权提醒是否工作：mode=alert 审批提醒（响铃+闪烁），mode=done 任务完成提示（完成音+短闪），mode=stop 停止闪烁。只用于自检，不改变任何审批状态。',
           parameters: {
             type: 'object',
             properties: {
-              mode: { type: 'string', enum: ['alert', 'stop'], description: 'alert=响铃并闪烁；stop=停止闪烁' },
+              mode: { type: 'string', enum: ['alert', 'stop', 'done'], description: 'alert=审批提醒；done=完成提示；stop=停止闪烁' },
             },
             additionalProperties: false,
           },
@@ -224,18 +321,20 @@ export function apply(ctx, rawConfig) {
             ],
           },
           execute: async (args) => {
-            const mode = args?.mode === 'stop' ? 'stop' : 'alert'
-            const result = mode === 'stop' ? await backend.stop() : await backend.alert()
+            const mode = args?.mode === 'stop' ? 'stop' : args?.mode === 'done' ? 'done' : 'alert'
+            const result = mode === 'stop' ? await backend.stop() : mode === 'done' ? await backend.done() : await backend.alert()
             const detail = [result.stdout, result.stderr, result.error].filter((part) => typeof part === 'string' && part !== '').join(' / ')
             if (result.ok === true) {
               const lines = String(result.stdout ?? '')
                 .split(/\r?\n/)
                 .map((line) => line.trim())
                 .filter(Boolean)
-              const status = lines.find((line) => line.startsWith('flashing') || line.startsWith('stopped')) ?? lines[0] ?? ''
+              const status = lines.find((line) => line.startsWith('flashing') || line.startsWith('stopped') || line.startsWith('skipped-focused')) ?? lines[0] ?? ''
               const sound = lines.find((line) => line.startsWith('sound:')) ?? ''
               let verdict
-              if (status === 'no-window') {
+              if (status === 'skipped-focused') {
+                verdict = 'DSH 窗口正在前台，按 onlyWhenAway 设置本次保持安静（这是预期行为，不是故障）。想验证声音，请先最小化 DSH 或切到别的程序再试。'
+              } else if (status === 'no-window') {
                 verdict = `已播放提示音（${sound || 'sound:ok'}）；没有找到可闪烁的 DSH 任务栏窗口（窗口可能关闭到托盘了）。`
               } else if (status === 'no-process') {
                 verdict = `没有找到 DSH 桌面进程（可能用浏览器或 node 方式运行），已播放提示音（${sound || 'sound:ok'}）。`

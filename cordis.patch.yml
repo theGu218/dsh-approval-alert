@@ -9,6 +9,13 @@
         repeatMs: 30000
         sound: true
         flash: true
+        # 只在用户不在看 DSH 时提醒（最小化/托盘/切走才响）；false = 无条件提醒
+        onlyWhenAway: true
+        # 任务完成提示（主会话 turn/end；子代理完成不提示）
+        doneAlert: true
+        doneFlash: true
         processName: 'DeepSeek Harness'
-        # 想换提示音时填任意本地 WAV 的绝对路径；留空 = 插件自带的三连上行「叮-叮-叮」
+        # 换音效优先改 sounds/sounds.json 或直接替换 sounds/ 下的 WAV；
+        # 下面两项是显式覆盖入口，留空 = 走 sounds.json
         # soundFile: 'D:\sounds\my-alert.wav'
+        # doneSoundFile: 'D:\sounds\my-done.wav'

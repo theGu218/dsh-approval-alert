@@ -1,9 +1,9 @@
 {
   "name": "dsh-approval-alert",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "DSH 待授权提醒插件：当有工具调用或提问等待用户批准时，播放提示音并让最小化/后台窗口的任务栏图标闪烁，避免关掉窗口后错过授权。",
+  "description": "DSH 待授权提醒插件：审批/提问等待用户处理、或任务完成而用户不在窗口前时，播放提示音并闪烁任务栏图标。Python 后端（纯标准库），无 Python 时降级 PowerShell；音效在 sounds/ 目录随换随用。",
   "license": "MIT",
   "author": "theGu218",
   "repository": {
@@ -30,8 +30,9 @@
     "提醒"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check lib/scheduler.js && node --check lib/win32.js",
-    "test": "node --test test/"
+    "check": "node --check index.js && node --check lib/scheduler.js && node --check lib/win32.js && node --check lib/logfile.js",
+    "test": "node --test",
+    "test:py": "python -m unittest discover -s test -p test_*.py"
   },
   "exports": {
     ".": "./index.js",
@@ -41,7 +42,8 @@
   "files": [
     "index.js",
     "lib",
-    "assets",
+    "backend",
+    "sounds",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
