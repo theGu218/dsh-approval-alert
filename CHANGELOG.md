@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.0
+
+- **Python 后端**：新增 `backend/alert.py`（纯标准库 ctypes + winsound，零第三方依赖）作为首选后端；
+  首次提醒时探测 `python` / `py -3`，探测不到自动降级 `backend/alert.ps1`（原 assets/alert.ps1 迁移而来，行为对齐）。
+- **看着就安静**：新增 `onlyWhenAway`（默认 true）。前台窗口不属于 DSH / 全部最小化 / 没有任务栏窗口
+  （托盘、web）才提醒；正看着 DSH 时输出 `skipped-focused` 保持安静。每个重复提醒周期重新检测，
+  中途切走下一拍就响。设 false 回到 0.1.4 的无条件提醒。
+- **任务完成提示**：监听 `session/event` 的 `turn/end`（主会话），播完成音 + 任务栏短闪 3 下；
+  通过 `subagent/start`/`end` 过滤子代理会话；多会话同时收尾 2 秒节流。
+  新增 `doneAlert` / `doneFlash` 配置。同样受 onlyWhenAway 约束。
+- **音效独立成 sounds/ 目录**：`alert.wav`（原 chime）、新增 `done.wav`（下行「叮—咚」）、
+  `sounds.json`（alert/done/repeat）。换音效 = 覆盖 WAV 或改 JSON，不用动代码；
+  yml 的 `soundFile` / 新增 `doneSoundFile` 为显式覆盖入口。
+- **日志轮转**：alert.log 超 1MB 保留末尾 256KB；日志行新增所用后端（py/ps1）列。
+- 修复 `npm test` 在 Windows + Node 24 下无法运行（`node --test test/` 目录参数被当模块解析），改为 `node --test` 自动发现。
+- 修复 64 位下 GWL_HWNDPARENT 读取：Python 用 GetWindowLongPtrW；ps1 增加 GetOwner（Ptr 优先、32 位回退）。
+- `approval_alert_test` 新增 `mode=done`，并识别 `skipped-focused` 状态。
+- 新增 `tools/smoke-backend.mjs`（真机冒烟）与 `test/test_alert.py`（后端纯逻辑单测 14 个）。
+- 更新 index.js 顶部过时注释（0.1.4 遗留的「前台时不打扰」描述）。
+
 ## 0.1.4
 
 - **无条件提醒**：去掉前台判断与 `quietWhenFocused` 配置。只要有审批/提问在等，

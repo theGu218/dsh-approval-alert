@@ -1,42 +1,58 @@
 # dsh-approval-alert
 
-DSH 的「待授权提醒」插件。
+DSH 的「待授权提醒 + 任务完成提示」插件。
 
 ## 它解决什么问题
 
-DSH 在等用户批准一个工具调用（或被问一个问题）时，界面只是把审批面板挂在当前会话里。
-如果这时你把窗口最小化了、切到别的程序，甚至把窗口关了，**没有任何消息告诉你「这里在等一个授权」**——
-任务就卡在那里，你要过很久才发现。
+1. **等授权没人理**：DSH 在等用户批准一个工具调用（或被问一个问题）时，界面只是把审批面板挂在当前会话里。
+   如果你把窗口最小化了、关到托盘、切到别的程序，没有任何消息告诉你「这里在等一个授权」，任务就卡在那里。
+2. **任务跑完没人知**：你切走之后任务完成了，同样没有任何信号。
 
-这个插件监听 Host 的两个「等用户决策」事件：
+这个插件监听 Host 的三个事件：
 
-| 事件 | 触发场景 |
-| --- | --- |
-| `approval/request` | 工具调用需要用户批准（沙箱提权、装插件、危险命令等） |
-| `user-questions/request` | 模型通过 `ask_user_question` 向用户提问 |
+| 事件 | 触发场景 | 提醒方式 |
+| --- | --- | --- |
+| `approval/request` | 工具调用需要用户批准（沙箱提权、装插件、危险命令等） | 提示音 + 任务栏持续闪烁 |
+| `user-questions/request` | 模型通过 `ask_user_question` 向用户提问 | 提示音 + 任务栏持续闪烁 |
+| `session/event` 里的 `turn/end` | 主会话一轮任务完成（子代理完成不提示） | 完成音 + 任务栏短闪 3 下 |
 
-一旦有请求在等待，并且你不在窗口前，它就：
+审批/提问在 `graceMs` 宽限期内被解决 → 完全不吵你；请求全部解决后自动停止闪烁。
 
-1. 播放系统提示音；
-2. 让 DSH 进程的**任务栏按钮闪烁**（`FlashWindowEx`，最小化时同样有效）；
-3. 请求一直没人处理就按间隔重复提醒；
-4. 你处理完（批准/拒绝/取消）后自动停止闪烁。
+## 什么时候响：onlyWhenAway（默认开）
+
+**你正看着 DSH 窗口时保持安静；最小化、关到托盘、切到别的程序时才提醒。**
+「离开」的判定（每次提醒时现场检测）：
+
+- 前台窗口不属于 DSH 进程（切走 / 被别的软件挡住）；
+- DSH 窗口全部最小化；
+- DSH 没有任务栏窗口（关到托盘、浏览器 web 模式）——此时只响铃不闪烁。
+
+重复提醒的每个周期都会重新检测：审批挂着的时候你切走了，下一拍（默认 30 秒内）就会响。
+
+> ⚠️ **已知盲区**：一个 DSH 窗口可以同时开多个会话。你在会话 A 时会话 B 的审批虽然存在，
+> 但「前台是 DSH」会被判定为「在看」而不提醒。这是 onlyWhenAway 模式固有的取舍；
+> 介意漏提醒就把 `onlyWhenAway: false`（回到无条件提醒，0.1.4 的行为）。
+
+任务完成提示同样受 onlyWhenAway 约束：你在看着就不响，切走了才响。
 
 ## 工作方式
 
 ```
-approval/request ──► 等待 graceMs ──► 还在等？
-                                        │
-                                       是
-                                        ▼
-                              powershell.exe assets/alert.ps1
+approval/request ──► 等待 graceMs ──► 还在等？──► 离开检测（onlyWhenAway）
+                                                    │ 不在看
+                                                    ▼
+                              Python 后端 backend/alert.py（首选）
+                              或 PowerShell backend/alert.ps1（无 Python 时降级）
                               ├─ 找到 DSH 的任务栏窗口（按路径/进程名）
                               └─ FlashWindowEx + 播放提示音
 ```
 
-- `graceMs` 内解决 → 完全不吵你。
-- 窗口是否前台、是否最小化、是否在别的会话 —— 都不影响，一律提醒。
-- 请求解决 → 再调一次脚本撤掉闪烁（`FLASHW_STOP`）。
+- **Python 后端**：纯标准库 `ctypes` + `winsound`，零第三方依赖，不需要 pip 装任何东西。
+  插件启动后第一次提醒时探测一次 `python` / `py -3`（要求能导入 ctypes、winsound），结果进程内缓存。
+- **PowerShell 降级**：探测不到 Python 时自动改用 `backend/alert.ps1`，行为对齐
+  （含离开检测与 done 模式），Windows 自带 powershell.exe 即可。
+- 插件自己 `spawn` 子进程，不依赖 Electron API：DSH 的 Host 是 `ELECTRON_RUN_AS_NODE` 子进程，
+  拿不到 `BrowserWindow.flashFrame`，只能走 Win32。
 
 ### 为什么监听要 prepend
 
@@ -48,9 +64,7 @@ approval/request ──► 等待 graceMs ──► 还在等？
 - `prepend: true` 保证先于内置 answerer 执行，执行完再 `next()` 把决定原样交还给它。
 
 这两点是「插件到底会不会响」的关键，改动监听注册时不要去掉。
-
-插件自己 `spawn` `powershell.exe`，不依赖 Electron API：DSH 的 Host 是
-`ELECTRON_RUN_AS_NODE` 子进程，拿不到 `BrowserWindow.flashFrame`，只能走 Win32。
+`session/event` 是广播事件（不是 waterfall），普通监听即可。
 
 ## 安装
 
@@ -66,6 +80,35 @@ plugin_manager: install_bundle, target = <本目录绝对路径>
 dsh plugin --profile desktop add dsh-approval-alert
 ```
 
+## 换音效（不用动代码）
+
+音效全部在 `sounds/` 目录：
+
+```
+sounds/
+├─ alert.wav      审批/提问提示音（默认：柔和三连上行「叮-叮-叮」）
+├─ done.wav       任务完成提示音（默认：下行「叮—咚」）
+└─ sounds.json    音效配置，记事本就能改
+```
+
+两种换法：
+
+1. **直接覆盖 WAV**：把你的 WAV 改名为 `alert.wav` / `done.wav` 丢进去覆盖即可（任何 16-bit PCM WAV 都能播）。
+2. **改 sounds.json 指向别处的文件**（相对路径基于 sounds/ 目录，也接受绝对路径）：
+
+```json
+{
+  "alert": "alert.wav",
+  "done": "D:\\sounds\\my-done.wav",
+  "repeat": 1
+}
+```
+
+`repeat` = 每次提醒播放遍数（1–5）。播放失败 / 文件缺失时自动回退系统 Asterisk 音，不会静默。
+`cordis.patch.yml` 里的 `soundFile` / `doneSoundFile` 是显式覆盖入口，优先级高于 sounds.json。
+
+默认音效可用 `node tools/make-sounds.mjs` 复现合成（候选音在 tools/candidates/）。
+
 ## 配置
 
 `cordis.patch.yml` 里的 `config`：
@@ -74,21 +117,14 @@ dsh plugin --profile desktop add dsh-approval-alert
 | --- | --- | --- |
 | `graceMs` | `4000` | 请求出现后多久开始提醒（毫秒），`0` = 立刻 |
 | `repeatMs` | `30000` | 重复提醒间隔（毫秒），`0` = 只提醒一次 |
-| `sound` | `true` | 是否播放提示音 |
-| `flash` | `true` | 是否闪烁任务栏 |
+| `sound` | `true` | 是否播放提示音（审批与完成共用） |
+| `flash` | `true` | 是否闪烁任务栏（总开关） |
+| `onlyWhenAway` | `true` | 只在用户不在看 DSH 时提醒；`false` = 无条件提醒 |
+| `doneAlert` | `true` | 任务完成提示（主会话 turn/end） |
+| `doneFlash` | `true` | 完成提示是否短闪任务栏 3 下（受 `flash` 总开关约束） |
 | `processName` | `'DeepSeek Harness'` | 要闪的进程名；桌面版默认即可 |
-| `soundFile` | 空（用自带音效） | 自定义提示音 WAV 的绝对路径；留空 = 插件自带的柔和三连音「叮-叮-叮」 |
-
-默认音效是插件自带的 `assets/sounds/chime.wav`（三连上行），刻意避开 Windows 的报错系提示音。
-想换成自己的音效，把 WAV 路径填进 `soundFile` 即可，任何 16-bit PCM WAV 都能播。
-
-### 无条件提醒
-
-只要有审批或提问在等，**不管窗口是否最小化、是否在前台、你在哪个会话**，一律响铃 + 闪烁。
-不做任何「你是不是正看着」的判断：一个 DSH 窗口可以同时开着多个会话，
-你在会话 A 时会话 B 的审批虽然存在但你看不见，任何基于窗口状态的猜测都可能漏掉它。
-
-每次提醒的结论会追加到 `%LOCALAPPDATA%\dsh-approval-alert\alert.log`，排查「为什么没听到」时先看它。
+| `soundFile` | 空 | 审批提示音 WAV 绝对路径；留空 = 走 sounds.json |
+| `doneSoundFile` | 空 | 完成提示音 WAV 绝对路径；留空 = 走 sounds.json |
 
 示例：
 
@@ -99,30 +135,51 @@ dsh plugin --profile desktop add dsh-approval-alert
       config:
         graceMs: 3000
         repeatMs: 60000
-        sound: true
-        flash: true
-        soundFile: 'D:\sounds\my-alert.wav'
+        onlyWhenAway: true
+        doneAlert: true
 ```
+
+### 与 dsh-whale-widget 的关系
+
+whale-widget 自带前端「任务结束音」。两边都开会在任务完成时响两次。
+本插件的完成提示在宿主侧发声，最小化/托盘也可靠，建议二选一：
+whale 的结束音开关在其「全局音效设置」面板（对应 `~/.dsh/.dshw-usage.json` 的
+`settings.taskEnd.on`）。本仓库开发机上已将其置为 `false`。
+
+## 日志
+
+每次提醒的结论追加到 `%LOCALAPPDATA%\dsh-approval-alert\alert.log`
+（超过 1MB 自动轮转，保留末尾 256KB），排查「为什么没听到」时先看它。
+行格式：`时间  类型  后端(py/ps1)  结果  stdout  stderr`。
+`skipped-focused` = 你在看着窗口，按 onlyWhenAway 主动保持安静（预期行为）。
 
 ## 平台
 
 只对 **Windows** 生效（任务栏闪烁是 Win32 能力）。其他平台上插件保持静默，不影响审批。
-
-窗口被完全关闭（退到托盘、没有任务栏按钮）时没有可闪的按钮，此时只播放提示音。
+首选后端需要 Python 3（仅标准库）；没有 Python 时自动降级 PowerShell。
 
 ## 开发与测试
 
 ```
-node --check index.js
-node --check lib/scheduler.js
-node --check lib/win32.js
-node test/scheduler.test.mjs     # 调度逻辑单测（9 个）
+npm run check                    # JS 语法检查
+npm test                         # 调度逻辑单测（9 个）
+npm run test:py                  # Python 后端纯逻辑单测（14 个）
+node tools/smoke-backend.mjs     # 真机冒烟：完整链路 alert/done/stop（会真实响两声！）
 ```
 
-真机验证：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File assets/alert.ps1 -Mode alert`
-（有 DSH 窗口时会闪 + 响，随后 `-Mode stop` 停止）。
+手动验证单个后端：
+
+```
+python backend/alert.py --mode alert --sound-file sounds/alert.wav --only-away
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File backend/alert.ps1 -Mode alert
+```
+
+会话内自检工具 `approval_alert_test`：`mode=alert|done|stop`，
+回报实际走的路径（flashing / no-window / no-process / skipped-focused）与提示音状态。
 
 ## 已知限制
 
-- 窗口**完全关闭到托盘**时没有任务栏按钮可闪烁，此时仍会播放提示音；
-- 用浏览器打开 Web GUI 时，浏览器标签不在闪烁范围内，但提示音照常响。
+- `onlyWhenAway: true` 时，前台是 DSH 但你在别的会话 → 那个会话的审批不会提醒（见上文盲区说明）；
+- 窗口完全关闭到托盘时没有任务栏按钮可闪烁，此时仍会播放提示音；
+- 用浏览器打开 Web GUI 时，浏览器标签不在闪烁范围内，但提示音照常响；
+- 「被其他软件挡住」按前台窗口归属判定；DSH 仍是前台但被置顶小窗遮挡的极端情况检测不到。
