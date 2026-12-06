@@ -85,3 +85,47 @@ class SoundStateTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+@unittest.skipUnless(sys.platform == 'win32', 'Win32 后端只在 Windows 上有意义')
+class CoverageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.m = load_backend()
+
+    def test_no_rects(self):
+        self.assertEqual(self.m.coverage_ratio((0, 0, 10, 10), []), 0.0)
+
+    def test_full_cover(self):
+        self.assertEqual(self.m.coverage_ratio((0, 0, 10, 10), [(0, 0, 10, 10)]), 1.0)
+
+    def test_half_cover(self):
+        self.assertEqual(self.m.coverage_ratio((0, 0, 10, 10), [(0, 0, 10, 5)]), 0.5)
+
+    def test_overlap_not_double_counted(self):
+        self.assertEqual(self.m.coverage_ratio((0, 0, 10, 10), [(0, 0, 10, 5), (0, 0, 10, 5)]), 0.5)
+        self.assertEqual(self.m.coverage_ratio((0, 0, 10, 10), [(0, 0, 6, 10), (4, 0, 10, 10)]), 1.0)
+
+    def test_disjoint_quarters(self):
+        self.assertEqual(self.m.coverage_ratio((0, 0, 10, 10), [(0, 0, 5, 5), (5, 5, 10, 10)]), 0.5)
+
+    def test_outside_target_ignored(self):
+        self.assertEqual(self.m.coverage_ratio((0, 0, 10, 10), [(20, 20, 30, 30)]), 0.0)
+
+    def test_zero_area_target(self):
+        self.assertEqual(self.m.coverage_ratio((0, 0, 0, 0), [(0, 0, 10, 10)]), 0.0)
+
+    def test_partial_below_threshold(self):
+        self.assertLess(self.m.coverage_ratio((0, 0, 10, 10), [(0, 0, 10, 7)]), 0.8)
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'Win32 后端只在 Windows 上有意义')
+class OcclusionAwayTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.m = load_backend()
+
+    def test_occluded_is_away(self):
+        self.assertTrue(self.m.is_away(123, [123], [(1, False)], True))
+
+    def test_not_occluded_is_present(self):
+        self.assertFalse(self.m.is_away(123, [123], [(1, False)], False))

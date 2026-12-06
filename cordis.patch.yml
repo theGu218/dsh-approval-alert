@@ -11,6 +11,14 @@
         flash: true
         # 只在用户不在看 DSH 时提醒（最小化/托盘/切走才响）；false = 无条件提醒
         onlyWhenAway: true
+        # 升级超时：挂起超过它仍没人处理就强制提醒（多会话盲区兜底），0 = 关
+        escalateMs: 60000
+        # 托盘/web 无任务栏按钮时发 Windows toast，点击拉起 DSH
+        toast: true
+        # Z-order 遮盖检测：被置顶窗遮盖 >= 80% 视为离开
+        occlusion: true
+        # web 模式下闪浏览器任务栏按钮（整个浏览器，不精确到标签）
+        flashBrowser: false
         # 任务完成提示（主会话 turn/end；子代理完成不提示）
         doneAlert: true
         doneFlash: true

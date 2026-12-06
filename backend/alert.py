@@ -22,6 +22,7 @@ skipped-focused / stopped:N / sound:ok|fallback|fail|off。
 import argparse
 import ctypes
 import os
+import subprocess
 import sys
 import time
 from ctypes import wintypes
@@ -44,6 +45,8 @@ FLASHW_STOP = 0x00000000
 FLASHW_ALL = 0x00000003
 FLASHW_TIMERNOFG = 0x0000000C
 MAX_PATH = 260
+COVER_THRESHOLD = 0.8  # 被上方窗口遮盖 >= 80% 视为「不在看」
+TOAST_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'toast.ps1')
 
 
 class PROCESSENTRY32W(ctypes.Structure):
@@ -100,6 +103,15 @@ user32.GetForegroundWindow.argtypes = []
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.FlashWindowEx.argtypes = [ctypes.POINTER(FLASHWINFO)]
 user32.FlashWindowEx.restype = wintypes.BOOL
+
+
+class RECT(ctypes.Structure):
+    _fields_ = [('left', ctypes.c_long), ('top', ctypes.c_long),
+                ('right', ctypes.c_long), ('bottom', ctypes.c_long)]
+
+
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+user32.GetWindowRect.restype = wintypes.BOOL
 
 # 64 位下 GWL_HWNDPARENT 是指针宽度，必须用 GetWindowLongPtrW；
 # 32 位 user32 没有该导出，退回 GetWindowLongW。
@@ -200,17 +212,76 @@ def foreground_pid():
 
 # ---------------------------------------------------------------- 纯决策逻辑（可单测）
 
-def is_away(fg_pid, target_pids, windows):
+def coverage_ratio(target, rects):
+    """rects 对 target 矩形的精确遮盖覆盖率（坐标压缩求并集，重叠不重复计）。
+    纯函数，供单测。target/rects 均为 (left, top, right, bottom)。"""
+    tl, tt, tr, tb = target
+    area = (tr - tl) * (tb - tt)
+    if area <= 0:
+        return 0.0
+    clipped = []
+    for (l, t, r, b) in rects:
+        cl, ct, cr, cb = max(l, tl), max(t, tt), min(r, tr), min(b, tb)
+        if cr > cl and cb > ct:
+            clipped.append((cl, ct, cr, cb))
+    if not clipped:
+        return 0.0
+    xs = sorted({x for (l, t, r, b) in clipped for x in (l, r)})
+    ys = sorted({y for (l, t, r, b) in clipped for y in (t, b)})
+    covered = 0
+    for i in range(len(xs) - 1):
+        for j in range(len(ys) - 1):
+            cx = (xs[i] + xs[i + 1]) / 2
+            cy = (ys[j] + ys[j + 1]) / 2
+            if any(l <= cx < r and t <= cy < b for (l, t, r, b) in clipped):
+                covered += (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j])
+    return min(1.0, covered / area)
+
+
+def zorder_windows():
+    """按 Z-order 从上到下收集顶层窗口：(hwnd, rect, visible, exstyle)。"""
+    found = []
+
+    @WNDENUMPROC
+    def enum_cb(hwnd, _lparam):
+        rect = RECT()
+        ok = user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        r = (rect.left, rect.top, rect.right, rect.bottom) if ok else (0, 0, 0, 0)
+        found.append((hwnd, r, bool(user32.IsWindowVisible(hwnd)),
+                      _get_window_long(hwnd, GWL_EXSTYLE)))
+        return True
+
+    user32.EnumWindows(enum_cb, 0)
+    return found
+
+
+def is_occluded(target_hwnd, threshold=COVER_THRESHOLD):
+    """DSH 窗口是否被排在它上面（Z-order 更前）的可见窗口遮盖 >= threshold。
+    修复「DSH 仍前台但被置顶窗挡住」的漏判。"""
+    zw = zorder_windows()
+    idx = next((i for i, (h, _r, _v, _x) in enumerate(zw) if h == target_hwnd), None)
+    if idx is None:
+        return False
+    target = zw[idx][1]
+    above = [r for (_h, r, v, x) in zw[:idx]
+             if v and not (x & WS_EX_TOOLWINDOW) and (r[2] - r[0]) > 0 and (r[3] - r[1]) > 0]
+    return coverage_ratio(target, above) >= threshold
+
+
+def is_away(fg_pid, target_pids, windows, occluded=False):
     """用户是否「不在看 DSH」。windows 为 [(hwnd, minimized)]。
 
     离开 = 没有 DSH 进程 / 没有任务栏窗口（托盘、web）/ 前台是别的程序 /
-    DSH 窗口全部最小化。前台是 DSH 且至少一个窗口未最小化 => 在看。
+    DSH 窗口全部最小化 / 被上方窗口遮盖 >= 阈值（occluded）。
+    前台是 DSH 且至少一个窗口未最小化且未被遮盖 => 在看。
     """
     if not target_pids or not windows:
         return True
     if fg_pid not in set(target_pids):
         return True
     if all(minimized for _hwnd, minimized in windows):
+        return True
+    if occluded:
         return True
     return False
 
@@ -273,6 +344,10 @@ def main(argv=None):
     ap.add_argument('--no-flash', action='store_true')
     ap.add_argument('--only-away', action='store_true')
     ap.add_argument('--flash-count', type=int, default=0, help='done 模式的短闪次数（默认 3）')
+    ap.add_argument('--toast', action='store_true', help='无任务栏窗口时发 Windows toast')
+    ap.add_argument('--occlusion', action='store_true', help='启用 Z-order 遮盖检测')
+    ap.add_argument('--flash-browser', action='store_true', help='web 模式下闪浏览器任务栏按钮')
+    ap.add_argument('--browser-names', default='chrome,msedge,firefox')
     args = ap.parse_args(argv)
 
     pids = find_target_pids(args.process_name, args.process_path)
@@ -283,7 +358,13 @@ def main(argv=None):
         print('stopped:%d' % stopped)
         return 0
 
-    if args.only_away and not is_away(foreground_pid(), pids, windows):
+    fg = foreground_pid()
+    occluded = False
+    if args.occlusion and pids and fg in set(pids):
+        visible = [h for h, m in windows if not m]
+        if visible:
+            occluded = is_occluded(visible[0])
+    if args.only_away and not is_away(fg, pids, windows, occluded):
         print('skipped-focused')
         return 0
 
@@ -299,8 +380,38 @@ def main(argv=None):
     else:
         print(status)
 
+    # 没有 DSH 任务栏窗口（托盘 / web 模式）时的视觉补偿：闪浏览器 + toast
+    if status in ('no-process', 'no-window'):
+        if args.flash_browser:
+            names = [n.strip().lower() + '.exe' for n in args.browser_names.split(',') if n.strip()]
+            bpids = [pid for pid, exe in iter_processes() if exe.lower() in names]
+            bwindows = taskbar_windows(bpids) if bpids else []
+            for hwnd, _m in bwindows:
+                flash(hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 0)
+            print('flashing-browser:%d' % len(bwindows))
+        if args.toast:
+            titles = {'alert': 'DSH 等待你的批准', 'done': 'DSH 任务完成', 'error': 'DSH 任务出错'}
+            bodies = {'alert': '有工具调用或提问在等待处理，回来看看吧',
+                      'done': '一轮任务已结束，回来看看结果',
+                      'error': '一轮任务以错误结束，回来看看'}
+            print(send_toast(titles.get(args.mode, 'DSH'), bodies.get(args.mode, ''), args.process_path))
+
     print(play_sound(args.sound_file, max(0, args.sound_count), not args.no_sound))
     return 0
+
+
+def send_toast(title, body, launch):
+    """委托 toast.ps1 发 Windows 通知（WinRT 走 PowerShell，Python 保持零依赖）。"""
+    try:
+        result = subprocess.run(
+            ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+             '-File', TOAST_SCRIPT, '-Title', title, '-Body', body, '-Launch', launch],
+            capture_output=True, text=True, timeout=6,
+        )
+        line = (result.stdout or '').strip().splitlines()
+        return line[-1] if line and line[-1].startswith('toast:') else 'toast:fail'
+    except Exception:
+        return 'toast:fail'
 
 
 if __name__ == '__main__':

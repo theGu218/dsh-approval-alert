@@ -11,7 +11,9 @@
  * - 请求出现后等 graceMs，仍然没人处理就提醒：
  *   播放提示音 + 让所属进程的任务栏按钮闪烁（FlashWindowEx）；
  * - onlyWhenAway（默认开）：用户正看着 DSH 窗口时保持安静，
- *   最小化/托盘/切走才提醒；每个重复提醒周期都会重新检测；
+ *   最小化/托盘/切走/被置顶窗遮盖才提醒；每个重复提醒周期都会重新检测；
+ * - escalateMs（默认 60s）：审批挂起超过它仍没人处理就强制提醒（多会话盲区兜底）；
+ * - 托盘/web 场景无任务栏按钮时发 Windows toast（backend/toast.ps1），点击拉起 DSH；
  * - 监听 `session/event` 里的 `turn/end`：主会话 completed 播完成音、error 播错误音，
  *   aborted/blocked 静默（子代理会话不提示；同样受 onlyWhenAway 约束）；
  * - 所有审批请求都解决后撤掉闪烁。
@@ -50,6 +52,11 @@ const DEFAULTS = {
   sound: true,
   flash: true,
   onlyWhenAway: true,
+  escalateMs: 60000,
+  toast: true,
+  occlusion: true,
+  flashBrowser: false,
+  browserNames: 'chrome,msedge,firefox',
   doneAlert: true,
   doneFlash: true,
   errorAlert: true,
@@ -73,6 +80,14 @@ export function readConfig(raw) {
     sound: cfg.sound !== false,
     flash: cfg.flash !== false,
     onlyWhenAway: cfg.onlyWhenAway !== false,
+    escalateMs: clampNumber(cfg.escalateMs, DEFAULTS.escalateMs, 0, 60 * 60 * 1000),
+    toast: cfg.toast !== false,
+    occlusion: cfg.occlusion !== false,
+    flashBrowser: cfg.flashBrowser === true,
+    browserNames:
+      typeof cfg.browserNames === 'string' && cfg.browserNames.trim() !== ''
+        ? cfg.browserNames.trim()
+        : DEFAULTS.browserNames,
     doneAlert: cfg.doneAlert !== false,
     doneFlash: cfg.doneFlash !== false,
     errorAlert: cfg.errorAlert !== false,
@@ -164,6 +179,10 @@ export function apply(ctx, rawConfig) {
     errorSoundFile: errorSound,
     soundCount,
     onlyWhenAway: config.onlyWhenAway,
+    toast: config.toast,
+    occlusion: config.occlusion,
+    flashBrowser: config.flashBrowser,
+    browserNames: config.browserNames,
     doneFlash: config.doneFlash,
     logFile: LOG_FILE,
   })
@@ -171,8 +190,9 @@ export function apply(ctx, rawConfig) {
   const scheduler = createScheduler({
     graceMs: config.graceMs,
     repeatMs: config.repeatMs,
-    alert: () => {
-      void backend.alert().then((result) => {
+    escalateMs: config.escalateMs,
+    alert: (force) => {
+      void backend.alert(force).then((result) => {
         if (result.ok !== true) {
           log('warn', `[approval-alert] 提醒失败：${result.error ?? result.stderr ?? 'unknown'}`)
         }
