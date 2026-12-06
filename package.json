@@ -1,6 +1,6 @@
 {
   "name": "@thegu218/dsh-approval-alert",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "type": "module",
   "description": "DSH 待授权提醒插件：审批/提问等待用户处理、或任务完成而用户不在窗口前时，播放提示音并闪烁任务栏图标。Python 后端（纯标准库），无 Python 时降级 PowerShell；音效在 sounds/ 目录随换随用。",
   "license": "MIT",

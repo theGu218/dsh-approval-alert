@@ -25,9 +25,13 @@ DSH 的「待授权提醒 + 任务完成提示」插件。
 
 - 前台窗口不属于 DSH 进程（切走 / 被别的软件挡住）；
 - DSH 窗口全部最小化；
-- DSH 没有任务栏窗口（关到托盘、浏览器 web 模式）——此时只响铃不闪烁。
+- DSH 窗口被 Z-order 上排在其前的可见窗口遮盖 >= 80%（置顶遮挡，`occlusion` 可关）；
+- DSH 没有任务栏窗口（关到托盘、浏览器 web 模式）——此时响铃 + Windows toast（点击拉起 DSH），可选闪浏览器（`flashBrowser`）。
 
 重复提醒的每个周期都会重新检测：审批挂着的时候你切走了，下一拍（默认 30 秒内）就会响。
+
+**升级超时兜底**：审批/提问挂起超过 `escalateMs`（默认 60 秒）仍没人处理 → 不管前台是谁强制提醒
+（「在看」却一分钟都没处理 = 实际没在看）。这是多会话盲区的兜底。
 
 > ⚠️ **已知盲区**：一个 DSH 窗口可以同时开多个会话。你在会话 A 时会话 B 的审批虽然存在，
 > 但「前台是 DSH」会被判定为「在看」而不提醒。这是 onlyWhenAway 模式固有的取舍；
@@ -50,8 +54,11 @@ approval/request ──► 等待 graceMs ──► 还在等？──► 离开
 
 - **Python 后端**：纯标准库 `ctypes` + `winsound`，零第三方依赖，不需要 pip 装任何东西。
   插件启动后第一次提醒时探测一次 `python` / `py -3`（要求能导入 ctypes、winsound），结果进程内缓存。
-- **PowerShell 降级**：探测不到 Python 时自动改用 `backend/alert.ps1`，行为对齐
-  （含离开检测与 done 模式），Windows 自带 powershell.exe 即可。
+- **PowerShell 降级**：探测不到 Python 时自动改用 `backend/alert.ps1`，保留核心响铃 + 闪烁 +
+  离开检测 + 升级强制响铃；**不含** toast / 遮挡检测 / 浏览器闪烁（功能退化，见已知限制）。
+- **Toast**：`backend/toast.ps1`（WinRT，零依赖），Python 后端在托盘/web 场景委托调用；
+  首次使用向 HKCU 写入 AppUserModelID 与 `dsh-approval-alert:` 协议（无需管理员），
+  toast 点击经协议拉起 DSH（launcher 只接受 DSH exe 或 http(s) 目标）。
 - 插件自己 `spawn` 子进程，不依赖 Electron API：DSH 的 Host 是 `ELECTRON_RUN_AS_NODE` 子进程，
   拿不到 `BrowserWindow.flashFrame`，只能走 Win32。
 
@@ -126,6 +133,11 @@ sounds/
 | `sound` | `true` | 是否播放提示音（审批与完成共用） |
 | `flash` | `true` | 是否闪烁任务栏（总开关） |
 | `onlyWhenAway` | `true` | 只在用户不在看 DSH 时提醒；`false` = 无条件提醒 |
+| `escalateMs` | `60000` | 升级超时：挂起超过它强制提醒（绕过 onlyWhenAway），`0` = 关 |
+| `toast` | `true` | 无任务栏窗口时发 Windows toast，点击拉起 DSH |
+| `occlusion` | `true` | Z-order 遮盖检测：被置顶窗遮盖 >= 80% 视为离开 |
+| `flashBrowser` | `false` | web 模式下闪浏览器任务栏按钮 |
+| `browserNames` | `'chrome,msedge,firefox'` | flashBrowser 的浏览器进程名列表 |
 | `doneAlert` | `true` | 任务完成提示（主会话 turn/end） |
 | `doneFlash` | `true` | 完成提示是否短闪任务栏 3 下（受 `flash` 总开关约束） |
 | `errorAlert` | `true` | 任务出错提示（turn/end reason.kind=error） |
@@ -189,7 +201,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File backend/alert.ps1 -Mode 
 
 ## 已知限制
 
-- `onlyWhenAway: true` 时，前台是 DSH 但你在别的会话 → 那个会话的审批不会提醒（见上文盲区说明）；
-- 窗口完全关闭到托盘时没有任务栏按钮可闪烁，此时仍会播放提示音；
-- 用浏览器打开 Web GUI 时，浏览器标签不在闪烁范围内，但提示音照常响；
-- 「被其他软件挡住」按前台窗口归属判定；DSH 仍是前台但被置顶小窗遮挡的极端情况检测不到。
+- **多会话盲区有兜底、无精确解**：`onlyWhenAway: true` 时前台是 DSH 但你在会话 A，
+  会话 B 的审批不会立即响，但挂起超过 `escalateMs`（默认 60 秒）会强制提醒。
+  会话级精确判定需要 client 半边插件，未实现；
+- **多显示器反向误报**：前台窗口在屏 1、DSH 在屏 2 可见 → 判「离开」而响铃。前台归属判定的固有近似；
+- **toast 可能被专注助手/系统通知设置吞掉**：此时只剩声音；toast 是 best-effort；
+- **降级后端功能退化**：无 Python 走 alert.ps1 时没有 toast / 遮挡检测 / 浏览器闪烁（核心提醒保留）；
+- `flashBrowser` 闪的是整个浏览器的任务栏按钮，不精确到标签。

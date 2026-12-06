@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0
+
+四条已知限制的处理（详见 README「已知限制」）：
+
+- **升级超时** `escalateMs`（默认 60s）：审批/提问挂起超过阈值仍没人处理 → 强制提醒，
+  绕过 onlyWhenAway，作为多会话盲区兜底。调度器新增 escalate 状态与复位逻辑（+2 单测），
+  并修复 escalate <= grace 时同 tick 双响。
+- **Windows toast**：新增 `backend/toast.ps1`（WinRT 零依赖）。托盘/web 场景无任务栏按钮时
+  响铃 + toast，内容区分审批/完成/错误；点击经 HKCU 注册的 `dsh-approval-alert:` 协议拉起 DSH
+  （launcher 只接受 DSH exe 或 http(s) 目标，防网页滥用）。新增 `toast` 配置（默认开）。
+- **Z-order 遮挡检测** `occlusion`（默认开）：DSH 窗口被其上方可见窗口遮盖 >= 80% 判「离开」，
+  修复「DSH 仍前台但被置顶窗挡住」漏判。覆盖率用坐标压缩精确求并（+8 单测）。
+- **浏览器闪烁** `flashBrowser`（默认关）+ `browserNames`：web 模式下闪浏览器任务栏按钮作视觉补偿。
+- 新功能仅 Python 主后端；PowerShell 降级保留核心提醒（功能退化已文档化）。
+- 修复 toast.ps1 在 Windows PowerShell 5.1 下乱码：UTF-8 必须带 BOM（5.1 按 ANSI 读无 BOM 文件）。
 ## 0.2.2
 
 - **npm 分发**：包名改为 `@thegu218/dsh-approval-alert`（无作用域名 `dsh-approval-alert`
