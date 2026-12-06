@@ -9,11 +9,12 @@ const backend = createWin32Backend({
   flash: true,
   soundFile: fileURLToPath(new URL('../sounds/alert.wav', import.meta.url)),
   doneSoundFile: fileURLToPath(new URL('../sounds/done.wav', import.meta.url)),
+  errorSoundFile: fileURLToPath(new URL('../sounds/error.wav', import.meta.url)),
   onlyWhenAway: true,
   logFile: '',
 })
 
-for (const mode of ['alert', 'done', 'stop']) {
+for (const mode of ['alert', 'done', 'error', 'stop']) {
   const result = await backend[mode]()
   console.log(mode, JSON.stringify(result))
 }

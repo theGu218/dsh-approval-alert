@@ -12,8 +12,8 @@
  *   播放提示音 + 让所属进程的任务栏按钮闪烁（FlashWindowEx）；
  * - onlyWhenAway（默认开）：用户正看着 DSH 窗口时保持安静，
  *   最小化/托盘/切走才提醒；每个重复提醒周期都会重新检测；
- * - 监听 `session/event` 里的 `turn/end`：主会话任务完成时播完成音 + 短闪
- *   （子代理会话完成不提示；同样受 onlyWhenAway 约束）；
+ * - 监听 `session/event` 里的 `turn/end`：主会话 completed 播完成音、error 播错误音，
+ *   aborted/blocked 静默（子代理会话不提示；同样受 onlyWhenAway 约束）；
  * - 所有审批请求都解决后撤掉闪烁。
  *
  * 不依赖任何 `@deepseek-ai/*` 包：profile 里装的插件解析不到它们，一切走 ctx。
@@ -23,11 +23,12 @@
  */
 
 import { readFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { dirname, fileURLToPath } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { createScheduler } from './lib/scheduler.js'
 import { createWin32Backend } from './lib/win32.js'
+import { createDoneQueue } from './lib/done-queue.js'
 import { appendLog } from './lib/logfile.js'
 
 export const name = 'dsh-approval-alert'
@@ -38,6 +39,7 @@ const SOUNDS_DIR = join(PLUGIN_ROOT, 'sounds')
 /** 出厂提示音：审批 = 柔和三连上行；完成 = 下行「叮—咚」。都可在 sounds/ 里替换。 */
 const DEFAULT_ALERT_SOUND = join(SOUNDS_DIR, 'alert.wav')
 const DEFAULT_DONE_SOUND = join(SOUNDS_DIR, 'done.wav')
+const DEFAULT_ERROR_SOUND = join(SOUNDS_DIR, 'error.wav')
 
 /** 每次提醒的结论写在这里，方便「为什么没听到」时排查（超 1MB 自动轮转）。 */
 const LOG_FILE = join(process.env.LOCALAPPDATA ?? tmpdir(), 'dsh-approval-alert', 'alert.log')
@@ -50,9 +52,11 @@ const DEFAULTS = {
   onlyWhenAway: true,
   doneAlert: true,
   doneFlash: true,
+  errorAlert: true,
   processName: 'DeepSeek Harness',
   soundFile: '',
   doneSoundFile: '',
+  errorSoundFile: '',
 }
 
 function clampNumber(value, fallback, min, max) {
@@ -61,7 +65,7 @@ function clampNumber(value, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.round(n)))
 }
 
-function readConfig(raw) {
+export function readConfig(raw) {
   const cfg = raw !== null && typeof raw === 'object' ? raw : {}
   return {
     graceMs: clampNumber(cfg.graceMs, DEFAULTS.graceMs, 0, 10 * 60 * 1000),
@@ -71,12 +75,14 @@ function readConfig(raw) {
     onlyWhenAway: cfg.onlyWhenAway !== false,
     doneAlert: cfg.doneAlert !== false,
     doneFlash: cfg.doneFlash !== false,
+    errorAlert: cfg.errorAlert !== false,
     processName:
       typeof cfg.processName === 'string' && cfg.processName.trim() !== ''
         ? cfg.processName.trim()
         : DEFAULTS.processName,
     soundFile: typeof cfg.soundFile === 'string' ? cfg.soundFile.trim() : DEFAULTS.soundFile,
     doneSoundFile: typeof cfg.doneSoundFile === 'string' ? cfg.doneSoundFile.trim() : DEFAULTS.doneSoundFile,
+    errorSoundFile: typeof cfg.errorSoundFile === 'string' ? cfg.errorSoundFile.trim() : DEFAULTS.errorSoundFile,
   }
 }
 
@@ -90,10 +96,24 @@ function readSoundsFile() {
   }
 }
 
-function resolveSound(value, fallback) {
+export function resolveSound(value, fallback) {
   if (typeof value !== 'string' || value.trim() === '') return fallback
   const p = value.trim()
   return isAbsolute(p) ? p : join(SOUNDS_DIR, p)
+}
+/**
+ * turn/end 判定（导出供单测）：只算主会话；
+ * completed → 完成音，error → 错误音，aborted/blocked/未知原因 → 静默。
+ * @returns {'done'|'error'|null}
+ */
+export function turnEndNotification(session, event, subagentSessions, { doneAlert = true, errorAlert = true } = {}) {
+  if (event?.type !== 'turn/end') return null
+  const sid = session?.id != null ? String(session.id) : ''
+  if (sid !== '' && subagentSessions.has(sid)) return null
+  const kind = event?.data?.reason?.kind
+  if (kind === 'completed') return doneAlert ? 'done' : null
+  if (kind === 'error') return errorAlert ? 'error' : null
+  return null
 }
 
 export function apply(ctx, rawConfig) {
@@ -132,6 +152,7 @@ export function apply(ctx, rawConfig) {
   const soundCount = clampNumber(soundsCfg.repeat, 1, 1, 5)
   const alertSound = config.soundFile !== '' ? config.soundFile : resolveSound(soundsCfg.alert, DEFAULT_ALERT_SOUND)
   const doneSound = config.doneSoundFile !== '' ? config.doneSoundFile : resolveSound(soundsCfg.done, DEFAULT_DONE_SOUND)
+  const errorSound = config.errorSoundFile !== '' ? config.errorSoundFile : resolveSound(soundsCfg.error, DEFAULT_ERROR_SOUND)
 
   const backend = createWin32Backend({
     processName: config.processName,
@@ -140,6 +161,7 @@ export function apply(ctx, rawConfig) {
     flash: config.flash,
     soundFile: alertSound,
     doneSoundFile: doneSound,
+    errorSoundFile: errorSound,
     soundCount,
     onlyWhenAway: config.onlyWhenAway,
     doneFlash: config.doneFlash,
@@ -210,8 +232,8 @@ export function apply(ctx, rawConfig) {
   listen('approval/request', forward('approval'))
   listen('user-questions/request', forward('question'))
 
-  // ---- 任务完成提示：session/event 里的 turn/end（主会话才算，子代理不算）----
-  if (config.doneAlert) {
+  // ---- 任务完成/错误提示：session/event 里的 turn/end（主会话才算，子代理不算）----
+  if (config.doneAlert || config.errorAlert) {
     const subagentSessions = new Set()
     const rememberSubagent = (info) => {
       try {
@@ -234,7 +256,14 @@ export function apply(ctx, rawConfig) {
       log('warn', `[approval-alert] 子代理跟踪监听失败：${String(error)}`)
     }
 
-    let lastDoneAt = 0
+    const doneQueue = createDoneQueue({
+      notify: (item) => (item.kind === 'error' ? backend.error() : backend.done()),
+      onFinalFail: (item, result) => {
+        log('warn', `[approval-alert] ${item.kind === 'error' ? '错误' : '完成'}提示失败（已重试一次）：${result?.error ?? result?.stderr ?? 'unknown'}`)
+      },
+    })
+    ctx.effect(() => () => doneQueue.dispose())
+
     try {
       // session/event 是会话追加事件的广播（whale-widget 等插件同款用法），
       // 不是 waterfall，普通监听即可；global 绕过 scope 过滤。
@@ -242,18 +271,14 @@ export function apply(ctx, rawConfig) {
         'session/event',
         (session, event) => {
           try {
-            if (event?.type !== 'turn/end') return
-            const sid = session?.id != null ? String(session.id) : ''
-            if (sid !== '' && subagentSessions.has(sid)) return
-            const now = Date.now()
-            if (now - lastDoneAt < 2000) return // 多会话同时收尾时节流，避免连环响
-            lastDoneAt = now
-            logEvent('done', `turn-end\t${sid}`)
-            void backend.done().then((result) => {
-              if (result.ok !== true) {
-                log('warn', `[approval-alert] 完成提示失败：${result.error ?? result.stderr ?? 'unknown'}`)
-              }
+            const kind = turnEndNotification(session, event, subagentSessions, {
+              doneAlert: config.doneAlert,
+              errorAlert: config.errorAlert,
             })
+            if (kind === null) return
+            const sid = session?.id != null ? String(session.id) : ''
+            logEvent(kind, `turn-end\t${sid}\t${event?.data?.reason?.kind ?? ''}`)
+            doneQueue.push({ kind, sid })
           } catch {
             /* 完成提示失败不影响会话 */
           }
@@ -297,11 +322,11 @@ export function apply(ctx, rawConfig) {
         tools.register({
           name: 'approval_alert_test',
           description:
-            '验证待授权提醒是否工作：mode=alert 审批提醒（响铃+闪烁），mode=done 任务完成提示（完成音+短闪），mode=stop 停止闪烁。只用于自检，不改变任何审批状态。',
+            '验证待授权提醒是否工作：mode=alert 审批提醒（响铃+闪烁），mode=done 任务完成提示（完成音+短闪），mode=error 任务错误提示（错误音+短闪），mode=stop 停止闪烁。只用于自检，不改变任何审批状态。',
           parameters: {
             type: 'object',
             properties: {
-              mode: { type: 'string', enum: ['alert', 'stop', 'done'], description: 'alert=审批提醒；done=完成提示；stop=停止闪烁' },
+              mode: { type: 'string', enum: ['alert', 'stop', 'done', 'error'], description: 'alert=审批提醒；done=完成提示；error=错误提示；stop=停止闪烁' },
             },
             additionalProperties: false,
           },
@@ -321,8 +346,8 @@ export function apply(ctx, rawConfig) {
             ],
           },
           execute: async (args) => {
-            const mode = args?.mode === 'stop' ? 'stop' : args?.mode === 'done' ? 'done' : 'alert'
-            const result = mode === 'stop' ? await backend.stop() : mode === 'done' ? await backend.done() : await backend.alert()
+            const mode = ['stop', 'done', 'error'].includes(args?.mode) ? args.mode : 'alert'
+            const result = mode === 'stop' ? await backend.stop() : mode === 'done' ? await backend.done() : mode === 'error' ? await backend.error() : await backend.alert()
             const detail = [result.stdout, result.stderr, result.error].filter((part) => typeof part === 'string' && part !== '').join(' / ')
             if (result.ok === true) {
               const lines = String(result.stdout ?? '')
