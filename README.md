@@ -14,7 +14,7 @@ DSH 的「待授权提醒 + 任务完成提示」插件。
 | --- | --- | --- |
 | `approval/request` | 工具调用需要用户批准（沙箱提权、装插件、危险命令等） | 提示音 + 任务栏持续闪烁 |
 | `user-questions/request` | 模型通过 `ask_user_question` 向用户提问 | 提示音 + 任务栏持续闪烁 |
-| `session/event` 里的 `turn/end` | 主会话一轮任务完成（子代理完成不提示） | 完成音 + 任务栏短闪 3 下 |
+| `session/event` 里的 `turn/end` | 主会话一轮结束：`completed` 完成 / `error` 出错（`aborted`/`blocked` 静默；子代理不提示） | 完成音/错误音 + 任务栏短闪 3 下 |
 
 审批/提问在 `graceMs` 宽限期内被解决 → 完全不吵你；请求全部解决后自动停止闪烁。
 
@@ -33,7 +33,8 @@ DSH 的「待授权提醒 + 任务完成提示」插件。
 > 但「前台是 DSH」会被判定为「在看」而不提醒。这是 onlyWhenAway 模式固有的取舍；
 > 介意漏提醒就把 `onlyWhenAway: false`（回到无条件提醒，0.1.4 的行为）。
 
-任务完成提示同样受 onlyWhenAway 约束：你在看着就不响，切走了才响。
+任务完成/错误提示同样受 onlyWhenAway 约束：你在看着就不响，切走了才响。
+多个会话同时收尾时按 2 秒间隔排队依次提示（上限 5 条）；后端失败自动重试一次。
 
 ## 工作方式
 
@@ -88,18 +89,20 @@ dsh plugin --profile desktop add dsh-approval-alert
 sounds/
 ├─ alert.wav      审批/提问提示音（默认：柔和三连上行「叮-叮-叮」）
 ├─ done.wav       任务完成提示音（默认：下行「叮—咚」）
+├─ error.wav      任务错误提示音（默认：低音下行小三度）
 └─ sounds.json    音效配置，记事本就能改
 ```
 
 两种换法：
 
-1. **直接覆盖 WAV**：把你的 WAV 改名为 `alert.wav` / `done.wav` 丢进去覆盖即可（任何 16-bit PCM WAV 都能播）。
+1. **直接覆盖 WAV**：把你的 WAV 改名为 `alert.wav` / `done.wav` / `error.wav` 丢进去覆盖即可（任何 16-bit PCM WAV 都能播）。
 2. **改 sounds.json 指向别处的文件**（相对路径基于 sounds/ 目录，也接受绝对路径）：
 
 ```json
 {
   "alert": "alert.wav",
   "done": "D:\\sounds\\my-done.wav",
+  "error": "error.wav",
   "repeat": 1
 }
 ```
@@ -122,9 +125,11 @@ sounds/
 | `onlyWhenAway` | `true` | 只在用户不在看 DSH 时提醒；`false` = 无条件提醒 |
 | `doneAlert` | `true` | 任务完成提示（主会话 turn/end） |
 | `doneFlash` | `true` | 完成提示是否短闪任务栏 3 下（受 `flash` 总开关约束） |
+| `errorAlert` | `true` | 任务出错提示（turn/end reason.kind=error） |
 | `processName` | `'DeepSeek Harness'` | 要闪的进程名；桌面版默认即可 |
 | `soundFile` | 空 | 审批提示音 WAV 绝对路径；留空 = 走 sounds.json |
 | `doneSoundFile` | 空 | 完成提示音 WAV 绝对路径；留空 = 走 sounds.json |
+| `errorSoundFile` | 空 | 错误提示音 WAV 绝对路径；留空 = 走 sounds.json |
 
 示例：
 
@@ -162,10 +167,12 @@ whale 的结束音开关在其「全局音效设置」面板（对应 `~/.dsh/.d
 
 ```
 npm run check                    # JS 语法检查
-npm test                         # 调度逻辑单测（9 个）
+npm test                         # JS 单测（调度 9 + 队列 7 + 接线 6）
 npm run test:py                  # Python 后端纯逻辑单测（14 个）
-node tools/smoke-backend.mjs     # 真机冒烟：完整链路 alert/done/stop（会真实响两声！）
+node tools/smoke-backend.mjs     # 真机冒烟：完整链路 alert/done/error/stop（会真实响三声！）
 ```
+
+推送 main / 提 PR 会触发 CI（windows-latest 跑上面三组检查）；推 `v*` 标签自动打包 zip 并创建 Release（见 .github/workflows/）。
 
 手动验证单个后端：
 
@@ -174,7 +181,7 @@ python backend/alert.py --mode alert --sound-file sounds/alert.wav --only-away
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File backend/alert.ps1 -Mode alert
 ```
 
-会话内自检工具 `approval_alert_test`：`mode=alert|done|stop`，
+会话内自检工具 `approval_alert_test`：`mode=alert|done|error|stop`，
 回报实际走的路径（flashing / no-window / no-process / skipped-focused）与提示音状态。
 
 ## 已知限制

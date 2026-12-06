@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1
+
+- **修复 v0.2.0 入口加载失败**：index.js 误把 `dirname` 从 `node:url` 导入（应为 `node:path`），
+  插件在宿主里无法加载。v0.2.0 请勿使用，直接升级本版（新增的接线层单测当场抓出此问题）。
+- **完成提示区分结束原因**：`turn/end.reason.kind` 为 `completed` 才播完成音；`error` 播新增的错误音
+  （`sounds/error.wav`，低音下行小三度）；`aborted`/`blocked` 静默。
+  新增 `errorAlert` / `errorSoundFile` 配置，sounds.json 新增 `error` 条目。
+- **提示队列**：完成/错误提示改为排队节流（2 秒间隔依次补播，不再丢弃第二条），上限 5 条；
+  后端失败自动重试一次，仍失败写警告日志（lib/done-queue.js，7 个单测）。
+- **接线层单测**：readConfig / resolveSound / turnEndNotification 共 6 个（test/index.test.mjs）。
+- `approval_alert_test` 新增 `mode=error`；冒烟工具覆盖 error。
+- **CI + 自动发布**：GitHub Actions（windows-latest）跑语法检查与全部测试；推 `v*` 标签自动打包 zip 并创建 Release。
 ## 0.2.0
 
 - **Python 后端**：新增 `backend/alert.py`（纯标准库 ctypes + winsound，零第三方依赖）作为首选后端；
