@@ -107,6 +107,17 @@ const sounds = {
       1.0,
       0.6,
     ),
+
+  // F. 错误音：低音下行小三度（A4→F4），两声柔和低鸣，与完成音明显区分、不刺耳
+  'error': () =>
+    wav(
+      [
+        { at: 0, duration: 0.4, env: (t) => soft(t, 0.16), partials: [[440, 1], [880, 0.06]] },
+        { at: 0.18, duration: 0.55, env: (t) => soft(t, 0.22), partials: [[349.23, 1], [698.46, 0.06]] },
+      ],
+      0.85,
+      0.6,
+    ),
 }
 
 mkdirSync(join(OUT, 'candidates'), { recursive: true })
@@ -121,5 +132,6 @@ const SOUNDS = join(OUT, '..', 'sounds')
 mkdirSync(SOUNDS, { recursive: true })
 writeFileSync(join(SOUNDS, 'alert.wav'), sounds['candidate-4-triple']())
 writeFileSync(join(SOUNDS, 'done.wav'), sounds['done']())
+writeFileSync(join(SOUNDS, 'error.wav'), sounds['error']())
 console.log(join(SOUNDS, 'alert.wav'))
 console.log(join(SOUNDS, 'done.wav'))
