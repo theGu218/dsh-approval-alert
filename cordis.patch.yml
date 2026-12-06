@@ -3,7 +3,7 @@
 # 需要调参时直接改下面的 config（注释掉的就是默认值）。
 - insert:
     - id: dsh-approval-alert
-      name: dsh-approval-alert
+      name: '@thegu218/dsh-approval-alert'
       config:
         graceMs: 4000
         repeatMs: 30000
