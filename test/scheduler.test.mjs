@@ -206,3 +206,58 @@ test('alert 抛错不会打断调度', () => {
   assert.equal(thrown, 1)
   assert.doesNotThrow(() => scheduler.settle('a'))
 })
+
+test('escalateMs：挂起超时后强制提醒（force=true），解决后复位', () => {
+  const timers = createFakeTimers()
+  const calls = []
+  const scheduler = createScheduler({
+    graceMs: 4000,
+    repeatMs: 30000,
+    escalateMs: 10000,
+    timers,
+    alert: (force) => calls.push(force === true),
+    stop: () => {},
+  })
+  scheduler.start('a')
+  timers.advance(4000)
+  assert.deepEqual(calls, [false], 'grace 到点正常提醒（非强制）')
+  timers.advance(6000)
+  assert.deepEqual(calls, [false, true], '10 秒仍没人处理 → 强制提醒')
+  timers.advance(30000)
+  assert.deepEqual(calls, [false, true, true], '升级后的重复提醒也是强制')
+  scheduler.settle('a')
+  scheduler.start('b')
+  timers.advance(4000)
+  assert.equal(calls[3], false, '新一轮请求复位为非强制')
+})
+
+test('escalateMs <= 0 关闭升级；escalateMs < graceMs 时不早于 grace', () => {
+  const timers = createFakeTimers()
+  const calls = []
+  const scheduler = createScheduler({
+    graceMs: 4000,
+    repeatMs: 0,
+    escalateMs: 0,
+    timers,
+    alert: (force) => calls.push(force === true),
+    stop: () => {},
+  })
+  scheduler.start('a')
+  timers.advance(120000)
+  assert.deepEqual(calls, [false], '关闭升级时只有 grace 那一次非强制提醒')
+
+  const calls2 = []
+  const s2 = createScheduler({
+    graceMs: 4000,
+    repeatMs: 0,
+    escalateMs: 1000,
+    timers,
+    alert: (force) => calls2.push(force === true),
+    stop: () => {},
+  })
+  s2.start('a')
+  timers.advance(3999)
+  assert.equal(calls2.length, 0, '升级不得早于 grace')
+  timers.advance(1)
+  assert.deepEqual(calls2, [true], 'grace 到点即已升级')
+})
