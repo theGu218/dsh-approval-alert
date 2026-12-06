@@ -75,11 +75,14 @@ approval/request ──► 等待 graceMs ──► 还在等？──► 离开
 plugin_manager: install_bundle, target = <本目录绝对路径>
 ```
 
-或发布后：
+或从 npm 安装：
 
 ```
-dsh plugin --profile desktop add dsh-approval-alert
+dsh plugin --profile desktop add @thegu218/dsh-approval-alert
 ```
+
+> 注意：npm 上无作用域名 `dsh-approval-alert` 是另一位作者（yangluoUp）的同名插件，
+> 本插件以 scoped 包名 `@thegu218/dsh-approval-alert` 发布，两者不是同一个项目。
 
 ## 换音效（不用动代码）
 

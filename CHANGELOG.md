@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+
+- **npm 分发**：包名改为 `@thegu218/dsh-approval-alert`（无作用域名 `dsh-approval-alert`
+  已被另一作者的同名插件占用），移除 `private: true`，新增 `publishConfig.access=public`。
+  安装命令：`dsh plugin --profile desktop add @thegu218/dsh-approval-alert`。
+- cordis.patch.yml 的 insert `name` 同步为 scoped 包名（Loader 按包名解析，与 profile
+  依赖键一致）；本地 link 安装的依赖键需同步改名后 `pnpm install` 重链。
 ## 0.2.1
 
 - **修复 v0.2.0 入口加载失败**：index.js 误把 `dirname` 从 `node:url` 导入（应为 `node:path`），
