@@ -1,55 +1,78 @@
 ﻿param(
   [string]$Title = 'DSH',
   [string]$Body = '',
-  [string]$Launch = '',
+  [string]$TrustPath = '',
+  [string]$LaunchUrl = '',
   [string]$Uri = ''
 )
 
 # DSH approval alert - Windows toast helper (WinRT, zero third-party deps).
 # Two roles in one file:
-#   normal:  -Title/-Body/-Launch  -> show a toast; click opens -Launch via our URI protocol
-#   launcher: -Uri "dsh-approval-alert:open?target=..." -> shell invokes us on toast click;
-#             we validate the target and Start-Process it (Electron single-instance focuses
-#             the existing DSH window).
-# Registry writes are HKCU-only (no admin), idempotent.
-# Any failure prints toast:fail and exits 0 - the caller treats toast as best-effort.
+#   normal:   -Title/-Body/-TrustPath/-LaunchUrl -> show a toast. Click activation uses
+#             our URI protocol WITHOUT carrying any target; the launcher resolves the
+#             trusted target from registry values written here (A2 hardening).
+#   launcher: -Uri "dsh-approval-alert:open" -> shell invokes us on toast click; we read
+#             TrustedExe / LaunchUrl from HKCU and Start-Process only those.
+# Registry writes are HKCU-only (no admin) and idempotent: values/command are refreshed
+# whenever they differ (plugin upgrades / moves, C2).
+# Any failure prints toast:fail and exits 0 - toast is a best-effort channel.
 
 $ErrorActionPreference = 'Stop'
 $script = $PSCommandPath
+$aumid = 'com.thegu218.dsh-approval-alert'
+$protoKey = 'HKCU:\Software\Classes\dsh-approval-alert'
 
 # ---------------------------------------------------------------- launcher mode
 if ($Uri -ne '')
 {
   try
   {
-    $target = [uri]::UnescapeDataString(($Uri -replace '^.*target=', ''))
-    $isUrl = $target -match '^https?://'
-    $isDsh = $target -match '(^|[\\/])DeepSeek Harness\.exe$'
-    if (-not ($isUrl -or $isDsh)) { exit 0 }  # refuse arbitrary targets from web pages
-    if ($isUrl) { Start-Process $target } else { Start-Process -FilePath $target }
+    $exe = (Get-ItemProperty -Path $protoKey -Name 'TrustedExe' -ErrorAction SilentlyContinue).TrustedExe
+    $url = (Get-ItemProperty -Path $protoKey -Name 'LaunchUrl' -ErrorAction SilentlyContinue).LaunchUrl
+    if ($exe -and ($exe -match '(^|[\\/])DeepSeek Harness\.exe$') -and (Test-Path -LiteralPath $exe))
+    {
+      Start-Process -FilePath $exe
+    }
+    elseif ($url -and $url -match '^https?://')
+    {
+      Start-Process $url
+    }
   }
   catch { }
   exit 0
 }
 
-# ---------------------------------------------------------------- one-time registration
+# ---------------------------------------------------------------- idempotent registration
 try
 {
-  $aumid = 'com.thegu218.dsh-approval-alert'
   $aumidKey = "HKCU:\Software\Classes\AppUserModelId\$aumid"
   if (-not (Test-Path $aumidKey))
   {
     New-Item -Path $aumidKey -Force | Out-Null
     New-ItemProperty -Path $aumidKey -Name 'DisplayName' -Value 'DSH 待授权提醒' -PropertyType String -Force | Out-Null
   }
-  $protoKey = 'HKCU:\Software\Classes\dsh-approval-alert'
-  if (-not (Test-Path $protoKey))
+  $cmdKey = "$protoKey\shell\open\command"
+  if (-not (Test-Path $cmdKey)) { New-Item -Path $cmdKey -Force | Out-Null }
+  if (-not (Test-Path $protoKey)) { New-Item -Path $protoKey -Force | Out-Null }
+  $want = '"powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "' + $script + '" -Uri "%1"'
+  $have = (Get-ItemProperty -Path $cmdKey -Name '(default)' -ErrorAction SilentlyContinue).'(default)'
+  if ($have -ne $want)
   {
-    New-Item -Path "$protoKey\shell\open\command" -Force | Out-Null
+    New-ItemProperty -Path $cmdKey -Name '(default)' -Value $want -PropertyType String -Force | Out-Null
+  }
+  $proto = Get-ItemProperty -Path $protoKey -ErrorAction SilentlyContinue
+  if ($proto.'URL Protocol' -ne '')
+  {
     New-ItemProperty -Path $protoKey -Name '(default)' -Value 'URL:DSH Approval Alert' -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $protoKey -Name 'URL Protocol' -Value '' -PropertyType String -Force | Out-Null
-    $cmd = '"powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "' + $script + '" -Uri "%1"'
-    New-ItemProperty -Path "$protoKey\shell\open\command" -Name '(default)' -Value $cmd -PropertyType String -Force | Out-Null
+  }
+  if ($TrustPath -ne '')
+  {
+    New-ItemProperty -Path $protoKey -Name 'TrustedExe' -Value $TrustPath -PropertyType String -Force | Out-Null
+  }
+  if ($LaunchUrl -ne '')
+  {
+    New-ItemProperty -Path $protoKey -Name 'LaunchUrl' -Value $LaunchUrl -PropertyType String -Force | Out-Null
   }
 }
 catch
@@ -70,14 +93,8 @@ try
   }
   $t = & $esc $Title
   $b = & $esc $Body
-  $launchAttr = ''
-  if ($Launch -ne '')
-  {
-    $enc = [uri]::EscapeDataString($Launch)
-    $launchAttr = ' activationType="protocol" launch="dsh-approval-alert:open?target=' + $enc + '"'
-  }
   $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-  $xml.LoadXml('<toast' + $launchAttr + '><visual><binding template="ToastText02"><text id="1">' + $t + '</text><text id="2">' + $b + '</text></binding></visual></toast>')
+  $xml.LoadXml('<toast activationType="protocol" launch="dsh-approval-alert:open"><visual><binding template="ToastText02"><text id="1">' + $t + '</text><text id="2">' + $b + '</text></binding></visual></toast>')
   $toastObj = [Windows.UI.Notifications.ToastNotification]::new($xml)
   [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid).Show($toastObj)
   Write-Output 'toast:ok'
