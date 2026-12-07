@@ -57,6 +57,7 @@ const DEFAULTS = {
   occlusion: true,
   flashBrowser: false,
   browserNames: 'chrome,msedge,firefox',
+  launchUrl: '',
   doneAlert: true,
   doneFlash: true,
   errorAlert: true,
@@ -88,6 +89,7 @@ export function readConfig(raw) {
       typeof cfg.browserNames === 'string' && cfg.browserNames.trim() !== ''
         ? cfg.browserNames.trim()
         : DEFAULTS.browserNames,
+    launchUrl: typeof cfg.launchUrl === 'string' ? cfg.launchUrl.trim() : DEFAULTS.launchUrl,
     doneAlert: cfg.doneAlert !== false,
     doneFlash: cfg.doneFlash !== false,
     errorAlert: cfg.errorAlert !== false,
@@ -152,8 +154,8 @@ export function apply(ctx, rawConfig) {
     log('info', '[approval-alert] 只有 Windows 有任务栏闪烁后端，当前平台只保留监听。')
     return
   }
-  if (!config.sound && !config.flash) {
-    log('info', '[approval-alert] sound 和 flash 都关了，插件不做事。')
+  if (!config.sound && !config.flash && !config.toast && !config.flashBrowser) {
+    log('info', '[approval-alert] 所有通知通道都关了，插件不做事。')
     return
   }
 
@@ -183,6 +185,7 @@ export function apply(ctx, rawConfig) {
     occlusion: config.occlusion,
     flashBrowser: config.flashBrowser,
     browserNames: config.browserNames,
+    launchUrl: config.launchUrl,
     doneFlash: config.doneFlash,
     logFile: LOG_FILE,
   })
@@ -191,8 +194,9 @@ export function apply(ctx, rawConfig) {
     graceMs: config.graceMs,
     repeatMs: config.repeatMs,
     escalateMs: config.escalateMs,
-    alert: (force) => {
-      void backend.alert(force).then((result) => {
+    alert: (force, info) => {
+      void backend.alert(force, alertToast(info)).then((result) => {
+        if (disposed) return
         if (result.ok !== true) {
           log('warn', `[approval-alert] 提醒失败：${result.error ?? result.stderr ?? 'unknown'}`)
         }
@@ -205,7 +209,31 @@ export function apply(ctx, rawConfig) {
     },
   })
 
-  ctx.effect(() => () => scheduler.dispose())
+  let disposed = false
+  ctx.effect(() => () => {
+    disposed = true
+    scheduler.dispose()
+  })
+
+  // 会话标题（session/event 流里的 session/title），供通知内容使用
+  const sessionTitles = new Map()
+  function sessionLabel(sid) {
+    const title = sessionTitles.get(sid)
+    return title ? `《${title}》` : ''
+  }
+  function alertToast(info) {
+    if (!info || (info.tools.length === 0 && info.sids.length === 0)) return null
+    const labels = info.sids.map(sessionLabel).filter((s) => s !== '')
+    const parts = []
+    if (labels.length > 0) parts.push('会话' + labels.join('、'))
+    if (info.tools.length > 0) parts.push(info.tools.join('、') + ' 请求批准')
+    return parts.length > 0 ? { body: parts.join('；') } : null
+  }
+  function doneToast(item) {
+    const label = sessionLabel(item.sid)
+    if (label === '') return null
+    return { body: `会话${label}${item.kind === 'error' ? '一轮任务以错误结束' : '一轮任务完成'}` }
+  }
 
   let seq = 0
 
@@ -213,6 +241,7 @@ export function apply(ctx, rawConfig) {
     const id = `${kind}:${++seq}`
     scheduler.start(id, {
       kind,
+      sid: payload?.agent?.session?.id != null ? String(payload.agent.session.id) : undefined,
       tool: typeof payload?.toolName === 'string' ? payload.toolName : undefined,
       reason: typeof payload?.reason === 'string' ? payload.reason : undefined,
     })
@@ -277,7 +306,16 @@ export function apply(ctx, rawConfig) {
     }
 
     const doneQueue = createDoneQueue({
-      notify: (item) => (item.kind === 'error' ? backend.error() : backend.done()),
+      notify: async (item) => {
+        const result = item.kind === 'error' ? await backend.error(doneToast(item)) : await backend.done(doneToast(item))
+        // 通道级判定：进程成功但声音通道失败也算失败（队列会重试一次）
+        const ok = result.ok === true && result.channels?.sound !== 'sound:fail'
+        if (ok && !disposed && scheduler.size > 0) {
+          // 短闪可能覆盖了仍在挂起审批的持续闪烁：静默重断言
+          void backend.alert(false, null, true)
+        }
+        return { ok, error: result.error, stderr: result.stderr, channels: result.channels }
+      },
       onFinalFail: (item, result) => {
         log('warn', `[approval-alert] ${item.kind === 'error' ? '错误' : '完成'}提示失败（已重试一次）：${result?.error ?? result?.stderr ?? 'unknown'}`)
       },
@@ -291,6 +329,12 @@ export function apply(ctx, rawConfig) {
         'session/event',
         (session, event) => {
           try {
+            const sid0 = session?.id != null ? String(session.id) : ''
+            if (event?.type === 'session/title') {
+              const title = event?.data?.title
+              if (typeof title === 'string' && title.trim() !== '') sessionTitles.set(sid0, title.trim())
+              return
+            }
             const kind = turnEndNotification(session, event, subagentSessions, {
               doneAlert: config.doneAlert,
               errorAlert: config.errorAlert,
@@ -375,18 +419,19 @@ export function apply(ctx, rawConfig) {
                 .map((line) => line.trim())
                 .filter(Boolean)
               const status = lines.find((line) => line.startsWith('flashing') || line.startsWith('stopped') || line.startsWith('skipped-focused')) ?? lines[0] ?? ''
-              const sound = lines.find((line) => line.startsWith('sound:')) ?? ''
+              const sound = result.channels?.sound || lines.find((line) => line.startsWith('sound:')) || ''
+              const soundPhrase = sound === 'sound:fail' ? '播放失败（检查音频设备）' : (sound || 'sound:ok')
               let verdict
               if (status === 'skipped-focused') {
                 verdict = 'DSH 窗口正在前台，按 onlyWhenAway 设置本次保持安静（这是预期行为，不是故障）。想验证声音，请先最小化 DSH 或切到别的程序再试。'
               } else if (status === 'no-window') {
-                verdict = `已播放提示音（${sound || 'sound:ok'}）；没有找到可闪烁的 DSH 任务栏窗口（窗口可能关闭到托盘了）。`
+                verdict = `提示音：${soundPhrase}；没有找到可闪烁的 DSH 任务栏窗口（窗口可能关闭到托盘了）。`
               } else if (status === 'no-process') {
-                verdict = `没有找到 DSH 桌面进程（可能用浏览器或 node 方式运行），已播放提示音（${sound || 'sound:ok'}）。`
+                verdict = `没有找到 DSH 桌面进程（可能用浏览器或 node 方式运行），提示音：${soundPhrase}。`
               } else if (mode === 'stop') {
                 verdict = '已停止闪烁。'
               } else {
-                verdict = `已请求任务栏闪烁（${status || 'flashing'}），提示音：${sound || 'sound:ok'}。`
+                verdict = `已请求任务栏闪烁（${status || 'flashing'}），提示音：${soundPhrase}。`
               }
               return { ok: true, message: verdict, detail: `${lines.join(' / ')}  |  log: ${LOG_FILE}` }
             }

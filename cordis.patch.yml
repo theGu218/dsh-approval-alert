@@ -19,6 +19,8 @@
         occlusion: true
         # web 模式下闪浏览器任务栏按钮（整个浏览器，不精确到标签）
         flashBrowser: false
+        # web 模式 toast 点击拉起的地址（精确白名单；留空 = web toast 仅展示）
+        # launchUrl: 'http://127.0.0.1:8080/'
         # 任务完成提示（主会话 turn/end；子代理完成不提示）
         doneAlert: true
         doneFlash: true

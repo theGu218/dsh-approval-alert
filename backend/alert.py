@@ -348,6 +348,11 @@ def main(argv=None):
     ap.add_argument('--occlusion', action='store_true', help='启用 Z-order 遮盖检测')
     ap.add_argument('--flash-browser', action='store_true', help='web 模式下闪浏览器任务栏按钮')
     ap.add_argument('--browser-names', default='chrome,msedge,firefox')
+    ap.add_argument('--event-kind', choices=['alert', 'done', 'error'], default='',
+                    help='通知语义（闪烁行为仍由 --mode 决定）；默认同 mode')
+    ap.add_argument('--toast-title', default='')
+    ap.add_argument('--toast-body', default='')
+    ap.add_argument('--launch-url', default='', help='web 模式 toast 点击拉起地址')
     args = ap.parse_args(argv)
 
     pids = find_target_pids(args.process_name, args.process_path)
@@ -358,12 +363,18 @@ def main(argv=None):
         print('stopped:%d' % stopped)
         return 0
 
+    fg_hwnd = user32.GetForegroundWindow()
     fg = foreground_pid()
     occluded = False
     if args.occlusion and pids and fg in set(pids):
+        hwnds = {h for h, _m in windows}
         visible = [h for h, m in windows if not m]
-        if visible:
-            occluded = is_occluded(visible[0])
+        if fg_hwnd in hwnds:
+            # 真实前台窗口就是某个 DSH 任务栏窗口：只评估它
+            occluded = is_occluded(fg_hwnd)
+        elif visible:
+            # 前台句柄不在任务栏集合里：任一可见窗未被遮即视为「在看」
+            occluded = all(is_occluded(h) for h in visible)
     if args.only_away and not is_away(fg, pids, windows, occluded):
         print('skipped-focused')
         return 0
@@ -382,7 +393,7 @@ def main(argv=None):
 
     # 没有 DSH 任务栏窗口（托盘 / web 模式）时的视觉补偿：闪浏览器 + toast
     if status in ('no-process', 'no-window'):
-        if args.flash_browser:
+        if args.flash_browser and not args.no_flash:
             names = [n.strip().lower() + '.exe' for n in args.browser_names.split(',') if n.strip()]
             bpids = [pid for pid, exe in iter_processes() if exe.lower() in names]
             bwindows = taskbar_windows(bpids) if bpids else []
@@ -390,22 +401,27 @@ def main(argv=None):
                 flash(hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 0)
             print('flashing-browser:%d' % len(bwindows))
         if args.toast:
+            kind = args.event_kind or args.mode
             titles = {'alert': 'DSH 等待你的批准', 'done': 'DSH 任务完成', 'error': 'DSH 任务出错'}
             bodies = {'alert': '有工具调用或提问在等待处理，回来看看吧',
                       'done': '一轮任务已结束，回来看看结果',
                       'error': '一轮任务以错误结束，回来看看'}
-            print(send_toast(titles.get(args.mode, 'DSH'), bodies.get(args.mode, ''), args.process_path))
+            title = args.toast_title or titles.get(kind, 'DSH')
+            body = args.toast_body or bodies.get(kind, '')
+            print(send_toast(title, body, args.process_path, args.launch_url))
 
     print(play_sound(args.sound_file, max(0, args.sound_count), not args.no_sound))
     return 0
 
 
-def send_toast(title, body, launch):
-    """委托 toast.ps1 发 Windows 通知（WinRT 走 PowerShell，Python 保持零依赖）。"""
+def send_toast(title, body, trust_path, launch_url):
+    """委托 toast.ps1 发 Windows 通知（WinRT 走 PowerShell，Python 保持零依赖）。
+    受信任目标经注册表传递，URI 不携带可执行目标。"""
     try:
         result = subprocess.run(
             ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-             '-File', TOAST_SCRIPT, '-Title', title, '-Body', body, '-Launch', launch],
+             '-File', TOAST_SCRIPT, '-Title', title, '-Body', body,
+             '-TrustPath', trust_path, '-LaunchUrl', launch_url],
             capture_output=True, text=True, timeout=6,
         )
         line = (result.stdout or '').strip().splitlines()

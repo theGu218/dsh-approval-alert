@@ -17,6 +17,7 @@ test('readConfig：默认值（onlyWhenAway/doneAlert/errorAlert 默认开）', 
   assert.equal(cfg.toast, true)
   assert.equal(cfg.occlusion, true)
   assert.equal(cfg.flashBrowser, false)
+  assert.equal(cfg.launchUrl, '')
   assert.equal(cfg.processName, 'DeepSeek Harness')
   assert.equal(cfg.soundFile, '')
   assert.equal(cfg.doneSoundFile, '')
