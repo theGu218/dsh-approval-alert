@@ -6,17 +6,41 @@ on:
 
 permissions:
   contents: write
+  id-token: write # npm trusted publishing (OIDC)
 
 jobs:
-  release:
+  test:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Syntax check
+        run: npm run check
+      - name: JS tests
+        run: npm test
+      - name: Python tests
+        run: npm run test:py
+
+  release:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tag matches package version
+        shell: pwsh
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} != package.json v$v" }
       - name: Build bundle zip
         shell: pwsh
         run: |
           $name = "dsh-approval-alert-${{ github.ref_name }}"
-          Compress-Archive -Path index.js, lib, backend, sounds, cordis.patch.yml, locale, icon.svg, README.md, CHANGELOG.md, LICENSE -DestinationPath "$name.zip"
+          Compress-Archive -Path package.json, index.js, lib, backend, sounds, cordis.patch.yml, locale, icon.svg, README.md, CHANGELOG.md, LICENSE -DestinationPath "$name.zip"
       - name: Extract release notes
         shell: pwsh
         run: |
@@ -36,3 +60,9 @@ jobs:
         shell: pwsh
         run: |
           gh release create "${{ github.ref_name }}" --title "${{ github.ref_name }}" --notes-file notes.md "dsh-approval-alert-${{ github.ref_name }}.zip"
+      - name: npm trusted publish (OIDC)
+        # 需在 npmjs.com 包设置里配置 Trusted Publisher（本仓库 + 本工作流）后生效。
+        # 未配置前此步失败但不阻塞 Release；仍可手动 npm publish。
+        continue-on-error: true
+        shell: pwsh
+        run: npm publish --access public
