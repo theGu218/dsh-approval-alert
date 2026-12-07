@@ -215,6 +215,7 @@ test('escalateMs：挂起超时后强制提醒（force=true），解决后复位
     repeatMs: 30000,
     escalateMs: 10000,
     timers,
+    now: () => timers.now,
     alert: (force) => calls.push(force === true),
     stop: () => {},
   })
@@ -239,6 +240,7 @@ test('escalateMs <= 0 关闭升级；escalateMs < graceMs 时不早于 grace', (
     repeatMs: 0,
     escalateMs: 0,
     timers,
+    now: () => timers.now,
     alert: (force) => calls.push(force === true),
     stop: () => {},
   })
@@ -252,6 +254,7 @@ test('escalateMs <= 0 关闭升级；escalateMs < graceMs 时不早于 grace', (
     repeatMs: 0,
     escalateMs: 1000,
     timers,
+    now: () => timers.now,
     alert: (force) => calls2.push(force === true),
     stop: () => {},
   })
@@ -260,4 +263,69 @@ test('escalateMs <= 0 关闭升级；escalateMs < graceMs 时不早于 grace', (
   assert.equal(calls2.length, 0, '升级不得早于 grace')
   timers.advance(1)
   assert.deepEqual(calls2, [true], 'grace 到点即已升级')
+})
+test('A1 回归：repeatMs=0 时后加入的请求在前者解决后仍会按自己的宽限提醒', () => {
+  const { timers, calls, scheduler } = setup({ repeatMs: 0 })
+  scheduler.start('a')
+  timers.advance(4000)
+  assert.equal(calls.alerts, 1)
+  scheduler.start('b')
+  scheduler.settle('a')
+  timers.advance(3999)
+  assert.equal(calls.alerts, 1, 'b 自己的宽限未到不响')
+  timers.advance(1)
+  assert.equal(calls.alerts, 2, 'b 到自己的宽限必须响（不得漏提醒）')
+  scheduler.settle('b')
+  assert.equal(calls.stops, 1)
+})
+
+test('A1 回归：grace 未响时前者解决，后者不得继承前者的到期时间', () => {
+  const { timers, calls, scheduler } = setup({ repeatMs: 0 })
+  scheduler.start('a')
+  timers.advance(2000)
+  scheduler.start('b')
+  scheduler.settle('a')
+  timers.advance(3999)
+  assert.equal(calls.alerts, 0, '不得按 a 的原到期时间提前响 b')
+  timers.advance(1)
+  assert.equal(calls.alerts, 1, 'b 从自己加入起算 4 秒')
+})
+
+test('A1 回归：升级状态不继承——已升级的前者解决后，后者先非强制、到自己的升级点才强制', () => {
+  const timers = createFakeTimers()
+  const forces = []
+  const scheduler = createScheduler({
+    graceMs: 4000,
+    repeatMs: 0,
+    escalateMs: 10000,
+    timers,
+    now: () => timers.now,
+    alert: (force) => forces.push(force === true),
+    stop: () => {},
+  })
+  scheduler.start('a')
+  timers.advance(10000)
+  assert.deepEqual(forces, [false, true])
+  scheduler.start('b')
+  scheduler.settle('a')
+  timers.advance(4000)
+  assert.equal(forces.length, 3)
+  assert.equal(forces[2], false, 'b 的宽限响铃不得继承 a 的升级')
+  timers.advance(6000)
+  assert.equal(forces.length, 4)
+  assert.equal(forces[3], true, 'b 到自己的升级点才强制')
+})
+
+test('A1 回归：默认重复模式下后加入请求不漏提醒、停闪时机不变', () => {
+  const { timers, calls, scheduler } = setup()
+  scheduler.start('a')
+  timers.advance(4000)
+  scheduler.start('b')
+  scheduler.settle('a')
+  timers.advance(30000)
+  assert.equal(calls.alerts, 2, 'b 仍挂起 → 重复节拍继续')
+  scheduler.settle('b')
+  assert.equal(calls.stops, 1)
+  timers.advance(120000)
+  assert.equal(calls.alerts, 2)
 })
