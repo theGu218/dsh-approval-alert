@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0
+
+按外部审查（2026-12-07）裁断后修复，审查建议未全采纳（A1 用简化修法、A2 按 P2 处理）：
+
+- **A1 重叠请求计时**：每请求独立 graceAt/escalateAt/escalated；全局定时器调度最早到期，
+  settle 后按剩余请求重算。修复 repeatMs=0 时后加入请求漏提醒、以及升级状态被继承的问题；
+  repeat 期间「仍有挂起即响」语义保留（+4 回归测试）。alert 回调新增 info（count/tools/sids）。
+- **A2+B3+C2 受信任启动**：toast 协议 URI 不再携带目标；launcher 只读注册表里的
+  TrustedExe / LaunchUrl（新增 `launchUrl` 配置供 web 模式）；注册表命令与值幂等更新，
+  插件升级/移动后不再指向旧脚本。
+- **B1 错误 toast 文案**：新增 `--event-kind`，通知语义与闪烁行为分离；error 不再显示「任务完成」。
+- **B1+ 通知内容化**：toast 正文带会话标题（session/title 跟踪）与工具名；完成/错误带会话标题。
+- **B2 最小防竞态**：后端 alert/done/error/stop 串行队列；短闪后若仍有挂起审批则静默重断言持续闪烁；
+  dispose 后异步结果不再改变状态。
+- **B4 通道级状态**：结果新增 channels{sound,flash,toast}；sound:fail 不再被当作成功
+  （完成/错误队列会重试），自检文案不再自相矛盾。
+- **B5 开关语义**：早退条件纳入 toast/flashBrowser；flashBrowser 受 flash 总开关约束；README 明确组合语义。
+- **C1 遮挡检测**：优先评估真实前台句柄；前台不在任务栏集合时按「任一可见窗未遮即在看」判定。
+- **C3/U2 交付**：Release ZIP 补 package.json（bundle 清单必需）；release 工作流先跑测试、
+  校验标签与 package.json 版本一致；新增 npm trusted publishing（OIDC）发布步骤
+  （需在 npmjs.com 配置 Trusted Publisher 后生效，未配置前不阻塞 Release）。
+- **C4/U1 文档**：移除易过期的测试数量；子代理过滤边界与 web toast 点击前提写入已知限制。
 ## 0.3.0
 
 四条已知限制的处理（详见 README「已知限制」）：

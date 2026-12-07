@@ -138,6 +138,10 @@ sounds/
 | `occlusion` | `true` | Z-order 遮盖检测：被置顶窗遮盖 >= 80% 视为离开 |
 | `flashBrowser` | `false` | web 模式下闪浏览器任务栏按钮 |
 | `browserNames` | `'chrome,msedge,firefox'` | flashBrowser 的浏览器进程名列表 |
+| `launchUrl` | 空 | web 模式 toast 点击拉起的地址（精确白名单）；留空 = web toast 仅展示 |
+
+开关语义：`flash` 是任务栏闪烁总开关（含 `flashBrowser` 与 `doneFlash`）；`toast` 是独立通道；
+仅当 sound / flash / toast / flashBrowser 全部关闭时插件才不做事。
 | `doneAlert` | `true` | 任务完成提示（主会话 turn/end） |
 | `doneFlash` | `true` | 完成提示是否短闪任务栏 3 下（受 `flash` 总开关约束） |
 | `errorAlert` | `true` | 任务出错提示（turn/end reason.kind=error） |
@@ -182,8 +186,8 @@ whale 的结束音开关在其「全局音效设置」面板（对应 `~/.dsh/.d
 
 ```
 npm run check                    # JS 语法检查
-npm test                         # JS 单测（调度 9 + 队列 7 + 接线 6）
-npm run test:py                  # Python 后端纯逻辑单测（14 个）
+npm test                         # JS 单测（调度 / 队列 / 接线）
+npm run test:py                  # Python 后端纯逻辑单测（判定 / 覆盖率 / 声音状态）
 node tools/smoke-backend.mjs     # 真机冒烟：完整链路 alert/done/error/stop（会真实响三声！）
 ```
 
@@ -207,4 +211,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File backend/alert.ps1 -Mode 
 - **多显示器反向误报**：前台窗口在屏 1、DSH 在屏 2 可见 → 判「离开」而响铃。前台归属判定的固有近似；
 - **toast 可能被专注助手/系统通知设置吞掉**：此时只剩声音；toast 是 best-effort；
 - **降级后端功能退化**：无 Python 走 alert.ps1 时没有 toast / 遮挡检测 / 浏览器闪烁（核心提醒保留）；
-- `flashBrowser` 闪的是整个浏览器的任务栏按钮，不精确到标签。
+- `flashBrowser` 闪的是整个浏览器的任务栏按钮，不精确到标签；
+- **子代理过滤的前提是先收到 `subagent/start/end`**：插件加载/重载前已在运行的子代理、
+  或容量淘汰后迟到的完成事件，可能被误报为主会话完成（低概率边界）；
+- web 模式 toast 点击拉起需配置 `launchUrl`；未配置时仅展示。协议启动器只接受注册表里
+  写入的受信任路径/地址，URI 不携带目标（防外部唤起滥用）。
