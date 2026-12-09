@@ -2,6 +2,8 @@
 
 DSH 的「待授权提醒 + 任务完成提示」插件。
 
+中文介绍文章：[CSDN](https://blog.csdn.net/2604_97665479/article/details/172120190) ｜ 国内镜像：[GitCode](https://gitcode.com/theGu218/dsh-approval-alert)
+
 ## 它解决什么问题
 
 1. **等授权没人理**：DSH 在等用户批准一个工具调用（或被问一个问题）时，界面只是把审批面板挂在当前会话里。
