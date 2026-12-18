@@ -54,7 +54,7 @@ try
   $cmdKey = "$protoKey\shell\open\command"
   if (-not (Test-Path $cmdKey)) { New-Item -Path $cmdKey -Force | Out-Null }
   if (-not (Test-Path $protoKey)) { New-Item -Path $protoKey -Force | Out-Null }
-  $want = '"powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "' + $script + '" -Uri "%1"'
+  $want = '"powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $script + '" -Uri "%1"'
   $have = (Get-ItemProperty -Path $cmdKey -Name '(default)' -ErrorAction SilentlyContinue).'(default)'
   if ($have -ne $want)
   {
@@ -66,13 +66,25 @@ try
     New-ItemProperty -Path $protoKey -Name '(default)' -Value 'URL:DSH Approval Alert' -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $protoKey -Name 'URL Protocol' -Value '' -PropertyType String -Force | Out-Null
   }
-  if ($TrustPath -ne '')
+  $hasTrust = $false
+  if ($TrustPath -ne '' -and ($TrustPath -match '(^|[\\/])DeepSeek Harness\.exe$'))
   {
     New-ItemProperty -Path $protoKey -Name 'TrustedExe' -Value $TrustPath -PropertyType String -Force | Out-Null
+    $hasTrust = $true
   }
-  if ($LaunchUrl -ne '')
+  else
+  {
+    Remove-ItemProperty -Path $protoKey -Name 'TrustedExe' -ErrorAction SilentlyContinue
+  }
+  $hasUrl = $false
+  if ($LaunchUrl -ne '' -and ($LaunchUrl -match '^https?://'))
   {
     New-ItemProperty -Path $protoKey -Name 'LaunchUrl' -Value $LaunchUrl -PropertyType String -Force | Out-Null
+    $hasUrl = $true
+  }
+  else
+  {
+    Remove-ItemProperty -Path $protoKey -Name 'LaunchUrl' -ErrorAction SilentlyContinue
   }
 }
 catch
@@ -93,8 +105,9 @@ try
   }
   $t = & $esc $Title
   $b = & $esc $Body
+  $toastOpen = if ($hasTrust -or $hasUrl) { '<toast activationType="protocol" launch="dsh-approval-alert:open">' } else { '<toast>' }
   $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-  $xml.LoadXml('<toast activationType="protocol" launch="dsh-approval-alert:open"><visual><binding template="ToastText02"><text id="1">' + $t + '</text><text id="2">' + $b + '</text></binding></visual></toast>')
+  $xml.LoadXml($toastOpen + '<visual><binding template="ToastText02"><text id="1">' + $t + '</text><text id="2">' + $b + '</text></binding></visual></toast>')
   $toastObj = [Windows.UI.Notifications.ToastNotification]::new($xml)
   [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid).Show($toastObj)
   Write-Output 'toast:ok'
