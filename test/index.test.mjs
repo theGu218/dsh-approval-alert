@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isAbsolute, join } from 'node:path'
-import { readConfig, resolveSound, turnEndNotification } from '../index.js'
+import { buildAlertToast, readConfig, resolveSound, turnEndNotification } from '../index.js'
 
 test('readConfig：默认值（onlyWhenAway/doneAlert/errorAlert 默认开）', () => {
   const cfg = readConfig({})
@@ -67,4 +67,22 @@ test('turnEndNotification：doneAlert/errorAlert 分别控制', () => {
   assert.equal(turnEndNotification({ id: 'm' }, end('error'), subs, { doneAlert: false }), 'error')
   assert.equal(turnEndNotification({ id: 'm' }, end('error'), subs, { errorAlert: false }), null)
   assert.equal(turnEndNotification({ id: 'm' }, end('completed'), subs, { errorAlert: false }), 'done')
+})
+
+test('buildAlertToast：区分工具审批、纯提问、混合与空信息', () => {
+  const titles = new Map([['s1', '修复登录']])
+  assert.deepEqual(buildAlertToast({ sids: ['s1'], tools: ['bash'], kinds: ['approval'] }, titles), {
+    body: '会话《修复登录》；bash 请求批准',
+  })
+  assert.deepEqual(buildAlertToast({ sids: ['s1'], tools: [], kinds: ['question'] }, titles), {
+    body: '会话《修复登录》；有提问等你回复',
+  })
+  assert.deepEqual(buildAlertToast({ sids: [], tools: [], kinds: ['question'] }, titles), {
+    body: '有提问等你回复',
+  })
+  assert.deepEqual(buildAlertToast({ sids: ['s1'], tools: ['edit'], kinds: ['approval', 'question'] }, titles), {
+    body: '会话《修复登录》；edit 请求批准；有提问等你回复',
+  })
+  assert.equal(buildAlertToast({ sids: ['unknown'], tools: [], kinds: ['approval'] }, titles), null)
+  assert.equal(buildAlertToast(null, titles), null)
 })

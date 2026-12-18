@@ -35,12 +35,17 @@ import winsound  # noqa: E402  (Windows 专属，放在平台检查之后)
 
 user32 = ctypes.WinDLL('user32', use_last_error=True)
 kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+try:
+    dwmapi = ctypes.WinDLL('dwmapi')
+except Exception:
+    dwmapi = None
 
 TH32CS_SNAPPROCESS = 0x00000002
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 GWL_EXSTYLE = -20
 GWL_HWNDPARENT = -8
 WS_EX_TOOLWINDOW = 0x00000080
+DWMWA_CLOAKED = 14
 FLASHW_STOP = 0x00000000
 FLASHW_ALL = 0x00000003
 FLASHW_TIMERNOFG = 0x0000000C
@@ -201,13 +206,35 @@ def taskbar_windows(pids):
     return found
 
 
-def foreground_pid():
-    fg = user32.GetForegroundWindow()
+def foreground_pid(fg_hwnd=None):
+    fg = user32.GetForegroundWindow() if fg_hwnd is None else fg_hwnd
     if not fg:
         return 0
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
     return int(pid.value)
+
+
+def browser_windows(browser_names):
+    names = {n.strip().lower() + '.exe' for n in browser_names.split(',') if n.strip()}
+    if not names:
+        return []
+    bpids = [pid for pid, exe in iter_processes() if exe.lower() in names]
+    return taskbar_windows(bpids) if bpids else []
+
+
+def is_cloaked(hwnd):
+    """是否被 DWM 隐藏（如挂起的 UWP 窗口或非当前虚拟桌面窗口）。"""
+    if dwmapi is None:
+        return False
+    try:
+        cloaked = wintypes.DWORD()
+        hr = dwmapi.DwmGetWindowAttribute(
+            hwnd, wintypes.DWORD(DWMWA_CLOAKED), ctypes.byref(cloaked), ctypes.sizeof(cloaked)
+        )
+        return hr == 0 and cloaked.value != 0
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------- 纯决策逻辑（可单测）
@@ -239,7 +266,7 @@ def coverage_ratio(target, rects):
 
 
 def zorder_windows():
-    """按 Z-order 从上到下收集顶层窗口：(hwnd, rect, visible, exstyle)。"""
+    """按 Z-order 从上到下收集顶层窗口：(hwnd, rect, visible, exstyle, iconic, cloaked)。"""
     found = []
 
     @WNDENUMPROC
@@ -247,8 +274,10 @@ def zorder_windows():
         rect = RECT()
         ok = user32.GetWindowRect(hwnd, ctypes.byref(rect))
         r = (rect.left, rect.top, rect.right, rect.bottom) if ok else (0, 0, 0, 0)
-        found.append((hwnd, r, bool(user32.IsWindowVisible(hwnd)),
-                      _get_window_long(hwnd, GWL_EXSTYLE)))
+        visible = bool(user32.IsWindowVisible(hwnd))
+        iconic = bool(user32.IsIconic(hwnd))
+        cloaked = is_cloaked(hwnd) if visible and not iconic else False
+        found.append((hwnd, r, visible, _get_window_long(hwnd, GWL_EXSTYLE), iconic, cloaked))
         return True
 
     user32.EnumWindows(enum_cb, 0)
@@ -257,14 +286,15 @@ def zorder_windows():
 
 def is_occluded(target_hwnd, threshold=COVER_THRESHOLD):
     """DSH 窗口是否被排在它上面（Z-order 更前）的可见窗口遮盖 >= threshold。
-    修复「DSH 仍前台但被置顶窗挡住」的漏判。"""
+    修复「DSH 仍前台但被置顶窗挡住」的漏判；排除最小化及 DWM 隐藏窗口。"""
     zw = zorder_windows()
-    idx = next((i for i, (h, _r, _v, _x) in enumerate(zw) if h == target_hwnd), None)
+    idx = next((i for i, item in enumerate(zw) if item[0] == target_hwnd), None)
     if idx is None:
         return False
     target = zw[idx][1]
-    above = [r for (_h, r, v, x) in zw[:idx]
-             if v and not (x & WS_EX_TOOLWINDOW) and (r[2] - r[0]) > 0 and (r[3] - r[1]) > 0]
+    above = [r for (_h, r, v, x, iconic, cloaked) in zw[:idx]
+             if v and not iconic and not cloaked and not (x & WS_EX_TOOLWINDOW)
+             and (r[2] - r[0]) > 0 and (r[3] - r[1]) > 0]
     return coverage_ratio(target, above) >= threshold
 
 
@@ -361,10 +391,13 @@ def main(argv=None):
     if args.mode == 'stop':
         stopped = sum(1 for hwnd, _m in windows if flash(hwnd, FLASHW_STOP))
         print('stopped:%d' % stopped)
+        if args.flash_browser:
+            bstopped = sum(1 for hwnd, _m in browser_windows(args.browser_names) if flash(hwnd, FLASHW_STOP))
+            print('stopped-browser:%d' % bstopped)
         return 0
 
     fg_hwnd = user32.GetForegroundWindow()
-    fg = foreground_pid()
+    fg = foreground_pid(fg_hwnd)
     occluded = False
     if args.occlusion and pids and fg in set(pids):
         hwnds = {h for h, _m in windows}
@@ -395,11 +428,13 @@ def main(argv=None):
     # （toast 需启动 PowerShell 加载 WinRT，最长 6s，放在声音之后避免阻塞或拖垮放音）
     no_dsh_window = status in ('no-process', 'no-window')
     if no_dsh_window and args.flash_browser and not args.no_flash:
-        names = [n.strip().lower() + '.exe' for n in args.browser_names.split(',') if n.strip()]
-        bpids = [pid for pid, exe in iter_processes() if exe.lower() in names]
-        bwindows = taskbar_windows(bpids) if bpids else []
+        bwindows = browser_windows(args.browser_names)
+        if args.mode == 'done':
+            bflags, bcount = FLASHW_ALL, max(1, args.flash_count or 3)
+        else:
+            bflags, bcount = FLASHW_ALL | FLASHW_TIMERNOFG, 0
         for hwnd, _m in bwindows:
-            flash(hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 0)
+            flash(hwnd, bflags, bcount)
         print('flashing-browser:%d' % len(bwindows))
 
     print(play_sound(args.sound_file, max(0, args.sound_count), not args.no_sound))

@@ -133,6 +133,27 @@ export function turnEndNotification(session, event, subagentSessions, { doneAler
   return null
 }
 
+/** 构造审批/提问 toast 正文（导出供单测）。无可用信息时返回 null（走后端默认文案）。 */
+export function buildAlertToast(info, sessionTitles) {
+  if (!info) return null
+  const sids = Array.isArray(info.sids) ? info.sids : []
+  const tools = Array.isArray(info.tools) ? info.tools : []
+  const kinds = Array.isArray(info.kinds) ? info.kinds : []
+  const hasQuestion = kinds.includes('question')
+  if (tools.length === 0 && sids.length === 0 && !hasQuestion) return null
+  const labels = sids
+    .map((sid) => {
+      const title = sessionTitles?.get(sid)
+      return title ? `《${title}》` : ''
+    })
+    .filter((s) => s !== '')
+  const parts = []
+  if (labels.length > 0) parts.push('会话' + labels.join('、'))
+  if (tools.length > 0) parts.push(tools.join('、') + ' 请求批准')
+  if (hasQuestion) parts.push('有提问等你回复')
+  return parts.length > 0 ? { body: parts.join('；') } : null
+}
+
 export function apply(ctx, rawConfig) {
   const config = readConfig(rawConfig)
 
@@ -154,7 +175,7 @@ export function apply(ctx, rawConfig) {
     log('info', '[approval-alert] 只有 Windows 有任务栏闪烁后端，当前平台只保留监听。')
     return
   }
-  if (!config.sound && !config.flash && !config.toast && !config.flashBrowser) {
+  if (!config.sound && !config.flash && !config.toast) {
     log('info', '[approval-alert] 所有通知通道都关了，插件不做事。')
     return
   }
@@ -167,9 +188,9 @@ export function apply(ctx, rawConfig) {
   // 音效优先级：cordis.patch.yml 的显式覆盖 > sounds/sounds.json > 随包默认 WAV。
   const soundsCfg = readSoundsFile()
   const soundCount = clampNumber(soundsCfg.repeat, 1, 1, 5)
-  const alertSound = config.soundFile !== '' ? config.soundFile : resolveSound(soundsCfg.alert, DEFAULT_ALERT_SOUND)
-  const doneSound = config.doneSoundFile !== '' ? config.doneSoundFile : resolveSound(soundsCfg.done, DEFAULT_DONE_SOUND)
-  const errorSound = config.errorSoundFile !== '' ? config.errorSoundFile : resolveSound(soundsCfg.error, DEFAULT_ERROR_SOUND)
+  const alertSound = config.soundFile !== '' ? resolveSound(config.soundFile, DEFAULT_ALERT_SOUND) : resolveSound(soundsCfg.alert, DEFAULT_ALERT_SOUND)
+  const doneSound = config.doneSoundFile !== '' ? resolveSound(config.doneSoundFile, DEFAULT_DONE_SOUND) : resolveSound(soundsCfg.done, DEFAULT_DONE_SOUND)
+  const errorSound = config.errorSoundFile !== '' ? resolveSound(config.errorSoundFile, DEFAULT_ERROR_SOUND) : resolveSound(soundsCfg.error, DEFAULT_ERROR_SOUND)
 
   const backend = createWin32Backend({
     processName: config.processName,
@@ -215,24 +236,26 @@ export function apply(ctx, rawConfig) {
     scheduler.dispose()
   })
 
-  // 会话标题（session/event 流里的 session/title），供通知内容使用
+  // 会话标题（session/event 流里的 session/title），供通知内容使用（带容量上限）
   const sessionTitles = new Map()
-  function sessionLabel(sid) {
-    const title = sessionTitles.get(sid)
-    return title ? `《${title}》` : ''
+  function rememberTitle(sid, title) {
+    if (sid === '' || typeof title !== 'string') return
+    const trimmed = title.trim()
+    if (trimmed === '') return
+    if (!sessionTitles.has(sid) && sessionTitles.size >= 500) {
+      const keep = [...sessionTitles.entries()].slice(-250)
+      sessionTitles.clear()
+      for (const [k, v] of keep) sessionTitles.set(k, v)
+    }
+    sessionTitles.set(sid, trimmed)
   }
   function alertToast(info) {
-    if (!info || (info.tools.length === 0 && info.sids.length === 0)) return null
-    const labels = info.sids.map(sessionLabel).filter((s) => s !== '')
-    const parts = []
-    if (labels.length > 0) parts.push('会话' + labels.join('、'))
-    if (info.tools.length > 0) parts.push(info.tools.join('、') + ' 请求批准')
-    return parts.length > 0 ? { body: parts.join('；') } : null
+    return buildAlertToast(info, sessionTitles)
   }
   function doneToast(item) {
-    const label = sessionLabel(item.sid)
-    if (label === '') return null
-    return { body: `会话${label}${item.kind === 'error' ? '一轮任务以错误结束' : '一轮任务完成'}` }
+    const title = sessionTitles.get(item.sid)
+    if (!title) return null
+    return { body: `会话《${title}》${item.kind === 'error' ? '一轮任务以错误结束' : '一轮任务完成'}` }
   }
 
   let seq = 0
@@ -281,9 +304,10 @@ export function apply(ctx, rawConfig) {
   listen('approval/request', forward('approval'))
   listen('user-questions/request', forward('question'))
 
-  // ---- 任务完成/错误提示：session/event 里的 turn/end（主会话才算，子代理不算）----
+  // ---- 任务完成/错误提示队列与子代理跟踪（仅在开启 doneAlert 或 errorAlert 时启用）----
+  const subagentSessions = new Set()
+  let doneQueue = null
   if (config.doneAlert || config.errorAlert) {
-    const subagentSessions = new Set()
     const rememberSubagent = (info) => {
       try {
         const id = info?.id != null ? String(info.id) : ''
@@ -305,7 +329,7 @@ export function apply(ctx, rawConfig) {
       log('warn', `[approval-alert] 子代理跟踪监听失败：${String(error)}`)
     }
 
-    const doneQueue = createDoneQueue({
+    doneQueue = createDoneQueue({
       notify: async (item) => {
         const result = item.kind === 'error' ? await backend.error(doneToast(item)) : await backend.done(doneToast(item))
         // 通道级判定：进程成功但声音通道失败也算失败（队列会重试一次）
@@ -321,39 +345,39 @@ export function apply(ctx, rawConfig) {
       },
     })
     ctx.effect(() => () => doneQueue.dispose())
+  }
 
-    try {
-      // session/event 是会话追加事件的广播（whale-widget 等插件同款用法），
-      // 不是 waterfall，普通监听即可；global 绕过 scope 过滤。
-      ctx.on(
-        'session/event',
-        (session, event) => {
-          try {
-            const sid0 = session?.id != null ? String(session.id) : ''
-            if (event?.type === 'session/title') {
-              const title = event?.data?.title
-              if (typeof title === 'string' && title.trim() !== '') sessionTitles.set(sid0, title.trim())
-              return
-            }
-            const kind = turnEndNotification(session, event, subagentSessions, {
-              doneAlert: config.doneAlert,
-              errorAlert: config.errorAlert,
-            })
-            if (kind === null) return
-            const sid = session?.id != null ? String(session.id) : ''
-            logEvent(kind, `turn-end\t${sid}\t${event?.data?.reason?.kind ?? ''}`)
-            doneQueue.push({ kind, sid })
-          } catch {
-            /* 完成提示失败不影响会话 */
+  // ---- session/event：始终跟踪 session/title（供审批 toast 显示），按需处理 turn/end ----
+  try {
+    // session/event 是会话追加事件的广播（whale-widget 等插件同款用法），
+    // 不是 waterfall，普通监听即可；global 绕过 scope 过滤。
+    ctx.on(
+      'session/event',
+      (session, event) => {
+        try {
+          const sid = session?.id != null ? String(session.id) : ''
+          if (event?.type === 'session/title') {
+            rememberTitle(sid, event?.data?.title)
+            return
           }
-        },
-        { global: true },
-      )
-      logEvent('listen', 'ok\tsession/event (turn/end)')
-    } catch (error) {
-      logEvent('listen', `fail\tsession/event\t${String(error)}`)
-      log('warn', `[approval-alert] 监听 session/event 失败：${String(error)}`)
-    }
+          if (doneQueue === null) return
+          const kind = turnEndNotification(session, event, subagentSessions, {
+            doneAlert: config.doneAlert,
+            errorAlert: config.errorAlert,
+          })
+          if (kind === null) return
+          logEvent(kind, `turn-end\t${sid}\t${event?.data?.reason?.kind ?? ''}`)
+          doneQueue.push({ kind, sid })
+        } catch {
+          /* 会话事件处理失败不影响会话 */
+        }
+      },
+      { global: true },
+    )
+    logEvent('listen', 'ok\tsession/event')
+  } catch (error) {
+    logEvent('listen', `fail\tsession/event\t${String(error)}`)
+    log('warn', `[approval-alert] 监听 session/event 失败：${String(error)}`)
   }
 
   // 诊断：记录这两个事件是否真的被派发过，便于排查「为什么没响」。
@@ -391,6 +415,7 @@ export function apply(ctx, rawConfig) {
             type: 'object',
             properties: {
               mode: { type: 'string', enum: ['alert', 'stop', 'done', 'error'], description: 'alert=审批提醒；done=完成提示；error=错误提示；stop=停止闪烁' },
+              force: { type: 'boolean', description: '是否忽略 onlyWhenAway 强制提醒（默认 false）' },
             },
             additionalProperties: false,
           },
@@ -411,7 +436,8 @@ export function apply(ctx, rawConfig) {
           },
           execute: async (args) => {
             const mode = ['stop', 'done', 'error'].includes(args?.mode) ? args.mode : 'alert'
-            const result = mode === 'stop' ? await backend.stop() : mode === 'done' ? await backend.done() : mode === 'error' ? await backend.error() : await backend.alert()
+            const force = args?.force === true
+            const result = mode === 'stop' ? await backend.stop() : mode === 'done' ? await backend.done(null, force) : mode === 'error' ? await backend.error(null, force) : await backend.alert(force)
             const detail = [result.stdout, result.stderr, result.error].filter((part) => typeof part === 'string' && part !== '').join(' / ')
             if (result.ok === true) {
               const lines = String(result.stdout ?? '')
@@ -420,14 +446,16 @@ export function apply(ctx, rawConfig) {
                 .filter(Boolean)
               const status = lines.find((line) => line.startsWith('flashing') || line.startsWith('stopped') || line.startsWith('skipped-focused')) ?? lines[0] ?? ''
               const sound = result.channels?.sound || lines.find((line) => line.startsWith('sound:')) || ''
+              const toast = result.channels?.toast || lines.find((line) => line.startsWith('toast:')) || ''
               const soundPhrase = sound === 'sound:fail' ? '播放失败（检查音频设备）' : (sound || 'sound:ok')
+              const toastSuffix = toast !== '' ? `；通知：${toast}` : ''
               let verdict
               if (status === 'skipped-focused') {
-                verdict = 'DSH 窗口正在前台，按 onlyWhenAway 设置本次保持安静（这是预期行为，不是故障）。想验证声音，请先最小化 DSH 或切到别的程序再试。'
+                verdict = 'DSH 窗口正在前台，按 onlyWhenAway 设置本次保持安静（这是预期行为，不是故障）。想验证声音，请先最小化 DSH、切到别的程序，或传 force=true 强制测试。'
               } else if (status === 'no-window') {
-                verdict = `提示音：${soundPhrase}；没有找到可闪烁的 DSH 任务栏窗口（窗口可能关闭到托盘了）。`
+                verdict = `提示音：${soundPhrase}${toastSuffix}；没有找到可闪烁的 DSH 任务栏窗口（窗口可能关闭到托盘了）。`
               } else if (status === 'no-process') {
-                verdict = `没有找到 DSH 桌面进程（可能用浏览器或 node 方式运行），提示音：${soundPhrase}。`
+                verdict = `没有找到 DSH 桌面进程（可能用浏览器或 node 方式运行），提示音：${soundPhrase}${toastSuffix}。`
               } else if (mode === 'stop') {
                 verdict = '已停止闪烁。'
               } else {

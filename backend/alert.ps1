@@ -61,9 +61,6 @@ public sealed class DshApprovalAlertWin32
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int maxCount);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern int GetClassNameW(IntPtr hwnd, StringBuilder text, int maxCount);
-
     [DllImport("user32.dll")]
     public static extern int GetWindowLongW(IntPtr hwnd, int index);
 
