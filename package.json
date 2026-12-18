@@ -29,7 +29,7 @@
     "提醒"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check lib/scheduler.js && node --check lib/win32.js && node --check lib/logfile.js",
+    "check": "node --check index.js && node --check lib/scheduler.js && node --check lib/win32.js && node --check lib/done-queue.js && node --check lib/logfile.js",
     "test": "node --test",
     "test:py": "python -m unittest discover -s test -p test_*.py"
   },
@@ -41,7 +41,8 @@
   "files": [
     "index.js",
     "lib",
-    "backend",
+    "backend/*.py",
+    "backend/*.ps1",
     "sounds",
     "cordis.patch.yml",
     "locale/*.json",

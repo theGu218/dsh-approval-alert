@@ -83,9 +83,6 @@ class SoundStateTests(unittest.TestCase):
         self.assertEqual(self.m.play_sound('', 0, True), 'sound:off')
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 @unittest.skipUnless(sys.platform == 'win32', 'Win32 后端只在 Windows 上有意义')
 class CoverageTests(unittest.TestCase):
     @classmethod
@@ -129,3 +126,7 @@ class OcclusionAwayTests(unittest.TestCase):
 
     def test_not_occluded_is_present(self):
         self.assertFalse(self.m.is_away(123, [123], [(1, False)], False))
+
+
+if __name__ == '__main__':
+    unittest.main()

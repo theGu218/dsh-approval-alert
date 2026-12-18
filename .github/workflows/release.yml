@@ -60,6 +60,9 @@ jobs:
         shell: pwsh
         run: |
           gh release create "${{ github.ref_name }}" --title "${{ github.ref_name }}" --notes-file notes.md "dsh-approval-alert-${{ github.ref_name }}.zip"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - name: npm trusted publish (OIDC)
         # 需在 npmjs.com 包设置里配置 Trusted Publisher（本仓库 + 本工作流）后生效。
         # 未配置前此步失败但不阻塞 Release；仍可手动 npm publish。
