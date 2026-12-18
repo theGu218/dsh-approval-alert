@@ -61,6 +61,7 @@ function setup(overrides = {}) {
     graceMs: 4000,
     repeatMs: 30000,
     timers,
+    now: () => timers.now,
     alert: () => {
       calls.alerts++
     },

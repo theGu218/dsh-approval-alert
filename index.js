@@ -310,7 +310,7 @@ export function apply(ctx, rawConfig) {
         const result = item.kind === 'error' ? await backend.error(doneToast(item)) : await backend.done(doneToast(item))
         // 通道级判定：进程成功但声音通道失败也算失败（队列会重试一次）
         const ok = result.ok === true && result.channels?.sound !== 'sound:fail'
-        if (ok && !disposed && scheduler.size > 0) {
+        if (ok && !disposed && scheduler.alarming) {
           // 短闪可能覆盖了仍在挂起审批的持续闪烁：静默重断言
           void backend.alert(false, null, true)
         }

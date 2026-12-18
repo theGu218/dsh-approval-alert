@@ -391,26 +391,29 @@ def main(argv=None):
     else:
         print(status)
 
-    # 没有 DSH 任务栏窗口（托盘 / web 模式）时的视觉补偿：闪浏览器 + toast
-    if status in ('no-process', 'no-window'):
-        if args.flash_browser and not args.no_flash:
-            names = [n.strip().lower() + '.exe' for n in args.browser_names.split(',') if n.strip()]
-            bpids = [pid for pid, exe in iter_processes() if exe.lower() in names]
-            bwindows = taskbar_windows(bpids) if bpids else []
-            for hwnd, _m in bwindows:
-                flash(hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 0)
-            print('flashing-browser:%d' % len(bwindows))
-        if args.toast:
-            kind = args.event_kind or args.mode
-            titles = {'alert': 'DSH 等待你的批准', 'done': 'DSH 任务完成', 'error': 'DSH 任务出错'}
-            bodies = {'alert': '有工具调用或提问在等待处理，回来看看吧',
-                      'done': '一轮任务已结束，回来看看结果',
-                      'error': '一轮任务以错误结束，回来看看'}
-            title = args.toast_title or titles.get(kind, 'DSH')
-            body = args.toast_body or bodies.get(kind, '')
-            print(send_toast(title, body, args.process_path, args.launch_url))
+    # 没有 DSH 任务栏窗口（托盘 / web 模式）时的视觉补偿：先闪浏览器，再放音，最后发 toast
+    # （toast 需启动 PowerShell 加载 WinRT，最长 6s，放在声音之后避免阻塞或拖垮放音）
+    no_dsh_window = status in ('no-process', 'no-window')
+    if no_dsh_window and args.flash_browser and not args.no_flash:
+        names = [n.strip().lower() + '.exe' for n in args.browser_names.split(',') if n.strip()]
+        bpids = [pid for pid, exe in iter_processes() if exe.lower() in names]
+        bwindows = taskbar_windows(bpids) if bpids else []
+        for hwnd, _m in bwindows:
+            flash(hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 0)
+        print('flashing-browser:%d' % len(bwindows))
 
     print(play_sound(args.sound_file, max(0, args.sound_count), not args.no_sound))
+
+    if no_dsh_window and args.toast:
+        kind = args.event_kind or args.mode
+        titles = {'alert': 'DSH 等待你的批准', 'done': 'DSH 任务完成', 'error': 'DSH 任务出错'}
+        bodies = {'alert': '有工具调用或提问在等待处理，回来看看吧',
+                  'done': '一轮任务已结束，回来看看结果',
+                  'error': '一轮任务以错误结束，回来看看'}
+        title = args.toast_title or titles.get(kind, 'DSH')
+        body = args.toast_body or bodies.get(kind, '')
+        print(send_toast(title, body, args.process_path, args.launch_url))
+
     return 0
 
 
