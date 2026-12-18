@@ -172,7 +172,7 @@ export function apply(ctx, rawConfig) {
   }
 
   if (process.platform !== 'win32') {
-    log('info', '[approval-alert] 只有 Windows 有任务栏闪烁后端，当前平台只保留监听。')
+    log('info', '[approval-alert] 只有 Windows 有任务栏闪烁后端，当前平台跳过监听，插件不做事。')
     return
   }
   if (!config.sound && !config.flash && !config.toast) {

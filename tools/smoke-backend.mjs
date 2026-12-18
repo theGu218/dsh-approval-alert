@@ -1,5 +1,5 @@
 // 真机冒烟：走 lib/win32.js 完整链路（Python 探测 → spawn → 结果）。
-// 会真实播放 alert 与 done 两声提示音！用法：node tools/smoke-backend.mjs
+// 会真实播放 alert / done / error 三声提示音！用法：node tools/smoke-backend.mjs
 import { fileURLToPath } from 'node:url'
 import { createWin32Backend } from '../lib/win32.js'
 

@@ -120,7 +120,7 @@ sounds/
 ```
 
 `repeat` = 每次提醒播放遍数（1–5）。播放失败 / 文件缺失时自动回退系统 Asterisk 音，不会静默。
-`cordis.patch.yml` 里的 `soundFile` / `doneSoundFile` 是显式覆盖入口，优先级高于 sounds.json。
+`cordis.patch.yml` 里的 `soundFile` / `doneSoundFile` / `errorSoundFile` 是显式覆盖入口（同样支持绝对路径或相对 `sounds/` 的路径），优先级高于 sounds.json。
 
 默认音效可用 `node tools/make-sounds.mjs` 复现合成（候选音在 tools/candidates/）。
 
@@ -141,23 +141,23 @@ sounds/
 | `flashBrowser` | `false` | web 模式下闪浏览器任务栏按钮 |
 | `browserNames` | `'chrome,msedge,firefox'` | flashBrowser 的浏览器进程名列表 |
 | `launchUrl` | 空 | web 模式 toast 点击拉起的地址（精确白名单）；留空 = web toast 仅展示 |
-
-开关语义：`flash` 是任务栏闪烁总开关（含 `flashBrowser` 与 `doneFlash`）；`toast` 是独立通道；
-仅当 sound / flash / toast / flashBrowser 全部关闭时插件才不做事。
 | `doneAlert` | `true` | 任务完成提示（主会话 turn/end） |
 | `doneFlash` | `true` | 完成提示是否短闪任务栏 3 下（受 `flash` 总开关约束） |
 | `errorAlert` | `true` | 任务出错提示（turn/end reason.kind=error） |
 | `processName` | `'DeepSeek Harness'` | 要闪的进程名；桌面版默认即可 |
-| `soundFile` | 空 | 审批提示音 WAV 绝对路径；留空 = 走 sounds.json |
-| `doneSoundFile` | 空 | 完成提示音 WAV 绝对路径；留空 = 走 sounds.json |
-| `errorSoundFile` | 空 | 错误提示音 WAV 绝对路径；留空 = 走 sounds.json |
+| `soundFile` | 空 | 审批提示音 WAV 路径（绝对或相对 `sounds/`）；留空 = 走 sounds.json |
+| `doneSoundFile` | 空 | 完成提示音 WAV 路径（绝对或相对 `sounds/`）；留空 = 走 sounds.json |
+| `errorSoundFile` | 空 | 错误提示音 WAV 路径（绝对或相对 `sounds/`）；留空 = 走 sounds.json |
+
+开关语义：`flash` 是任务栏闪烁总开关（含 `flashBrowser` 与 `doneFlash`）；`toast` 是独立通道；
+仅当 `sound` / `flash` / `toast` 全部关闭时插件才不做事。
 
 示例：
 
 ```yaml
 - insert:
     - id: dsh-approval-alert
-      name: dsh-approval-alert
+      name: '@thegu218/dsh-approval-alert'
       config:
         graceMs: 3000
         repeatMs: 60000
@@ -170,7 +170,7 @@ sounds/
 whale-widget 自带前端「任务结束音」。两边都开会在任务完成时响两次。
 本插件的完成提示在宿主侧发声，最小化/托盘也可靠，建议二选一：
 whale 的结束音开关在其「全局音效设置」面板（对应 `~/.dsh/.dshw-usage.json` 的
-`settings.taskEnd.on`）。本仓库开发机上已将其置为 `false`。
+`settings.taskEnd.on`），建议将其置为 `false`。
 
 ## 日志
 
@@ -202,8 +202,8 @@ python backend/alert.py --mode alert --sound-file sounds/alert.wav --only-away
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File backend/alert.ps1 -Mode alert
 ```
 
-会话内自检工具 `approval_alert_test`：`mode=alert|done|error|stop`，
-回报实际走的路径（flashing / no-window / no-process / skipped-focused）与提示音状态。
+会话内自检工具 `approval_alert_test`：`mode=alert|done|error|stop`，可选 `force=true`（忽略 `onlyWhenAway` 强制测试），
+回报实际走的路径（flashing / no-window / no-process / skipped-focused）与提示音、toast 状态。
 
 ## 已知限制
 

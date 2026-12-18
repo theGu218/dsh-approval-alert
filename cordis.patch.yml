@@ -28,7 +28,7 @@
         errorAlert: true
         processName: 'DeepSeek Harness'
         # 换音效优先改 sounds/sounds.json 或直接替换 sounds/ 下的 WAV；
-        # 下面两项是显式覆盖入口，留空 = 走 sounds.json
+        # 下面三项是显式覆盖入口（支持绝对路径或相对 sounds/ 的路径），留空 = 走 sounds.json
         # soundFile: 'D:\sounds\my-alert.wav'
         # doneSoundFile: 'D:\sounds\my-done.wav'
         # errorSoundFile: 'D:\sounds\my-error.wav'
