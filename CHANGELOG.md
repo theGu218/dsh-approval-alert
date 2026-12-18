@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.1
+
+全面仓库审查与细节打磨（核心 bug 修复、Toast 体验、打包清理与文档对齐）：
+
+- **宽限期重断言修复**：完成/错误短闪后，仅在审批已真正进入提醒态（`scheduler.alarming`）时静默重断言持续闪烁，避免宽限期内误闪且无法自动停止。
+- **降级后端与声音时序**：PowerShell 降级后端补传 `-NoSound` 处理 `silent`；Python 后端在无 DSH 窗口时改为先放音再发 toast（避免 PowerShell 冷启动阻塞声音），并按 `soundCount` 动态放宽子进程超时。
+- **Toast 启动与注册表清理**：桌面版/web 模式切换或清空 `launchUrl` 时自动清理残留注册表值；启动命令补 `-NonInteractive -WindowStyle Hidden` 消除点击闪黑框；无拉起目标时纯展示，不再空跑 PowerShell。
+- **打包与 CI 修复**：`package.json` 的 `files` 精确列后端脚本，不再把本机 `__pycache__/*.pyc` 打进 npm 包；`release.yml` 的发布 job 补上 `setup-node`（Node 24）；`npm run check` 补上 `lib/done-queue.js`；`test_alert.py` 主入口移至文件末尾。
+- **健壮性与体验增强**：`session/title` 独立监听（关闭完成/错误提醒后审批 toast 仍带标题）并加容量上限；日志轮转对齐换行符（不再截碎中文），stdout/stderr 压平为单行；遮挡检测排除最小化与 DWM 隐藏窗口；`flashBrowser` 在 `done` 时短闪 3 下并在 `stop` 时一并停止；纯提问 toast 补「有提问等你回复」；`approval_alert_test` 新增可选 `force` 参数并汇报 toast 状态；显式音效路径支持相对 `sounds/` 解析；新增 6 个单元测试（JS 34 + Python 24）。
+- **文档与注释对齐**：修复 README 配置表格截断、补全示例包名 `@thegu218/dsh-approval-alert` 与 `errorSoundFile` 说明、修正过期注释与日志文案。
+
 ## 0.4.0
 
 按外部审查（2026-12-07）裁断后修复，审查建议未全采纳（A1 用简化修法、A2 按 P2 处理）：
